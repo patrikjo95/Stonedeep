@@ -21,6 +21,10 @@ function walk(dir) {
 }
 walk(ANNOTATIONS);
 
+// Real WoW globals (UI helpers and global strings) that the annotations don't list.
+for (const n of ["GameTooltip_Hide", "SOUNDKIT", "YES", "NO", "OKAY", "CANCEL", "ReloadUI",
+  "StaticPopup_Show", "StaticPopup_Hide"]) names.add(n);
+
 // Globals the addon writes to (or adds fields to). Everything else from WoW is read-only.
 const writable = ["StonedeepDB", "Stonedeep_Toggle", "SLASH_STONEDEEP1", "SLASH_STONEDEEP2",
   "SlashCmdList", "StaticPopupDialogs", "UISpecialFrames"];

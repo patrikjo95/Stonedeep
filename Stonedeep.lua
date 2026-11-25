@@ -146,7 +146,7 @@ local function layerFor(depth)
     return LAYERS[idx], extra
 end
 
-local GetIconByID = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
+local GetIconByID = (C_Item and C_Item.GetItemIconByID) or GetItemIcon ---@diagnostic disable-line: deprecated
 local iconCache = {}
 local function itemIcon(itemID, fallback)
     local tex = iconCache[itemID]
@@ -196,7 +196,7 @@ local function playerXY()
     end
     if C_Map and C_Map.GetBestMapForUnit and C_Map.GetWorldPosFromMapPos then
         local mapID = C_Map.GetBestMapForUnit("player")
-        if usable(mapID) then
+        if mapID and usable(mapID) then
             local pos = C_Map.GetPlayerMapPosition(mapID, "player")
             if pos then
                 local continent, world = C_Map.GetWorldPosFromMapPos(mapID, pos)
@@ -806,7 +806,7 @@ mm:SetScript("OnEnter", function(self)
     GameTooltip:AddLine("Stonedeep")
     if db then
         GameTooltip:AddDoubleLine("Ore", fmt(db.ore), 1, 1, 1, 1, 0.82, 0)
-        GameTooltip:AddDoubleLine("Depth", db.depth, 1, 1, 1, 1, 1, 1)
+        GameTooltip:AddDoubleLine("Depth", tostring(db.depth), 1, 1, 1, 1, 1, 1)
     end
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("Click to open or close.", 0.6, 0.6, 0.6)

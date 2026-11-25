@@ -4,7 +4,7 @@
 
 local ADDON, ns = ...
 local MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\media\\"
-local random, floor, min, max = math.random, math.floor, math.min, math.max
+local random, floor, min = math.random, math.floor, math.min
 
 local W, H = 300, 150
 local VEIN_SIZE = 112

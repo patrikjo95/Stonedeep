@@ -10,6 +10,15 @@
     "StonedeepDB",
     "Stonedeep_Toggle",
     "SLASH_STONEDEEP1",
-    "SLASH_STONEDEEP2"
+    "SLASH_STONEDEEP2",
+    "SlashCmdList",
+    "StaticPopupDialogs",
+    "StaticPopup_Show",
+    "UISpecialFrames",
+    "GameTooltip_Hide",
+    "SOUNDKIT",
+    "ReloadUI",
+    "YES",
+    "NO"
   ]
 }
