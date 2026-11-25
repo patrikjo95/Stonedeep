@@ -4,7 +4,9 @@
   "workspace.library": [
     "${env:LOCALAPPDATA}/Programs/wow-api/Annotations/Core"
   ],
-  "workspace.ignoreDir": ["tools"],
+  "workspace.ignoreDir": [
+    "tools"
+  ],
   "workspace.checkThirdParty": false,
   "diagnostics.globals": [
     "StonedeepDB",
@@ -19,6 +21,8 @@
     "SOUNDKIT",
     "ReloadUI",
     "YES",
-    "NO"
+    "NO",
+    "StonedeepTalentFrame",
+    "StonedeepResurfaceFrame"
   ]
 }

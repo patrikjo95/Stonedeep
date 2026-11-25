@@ -4,11 +4,12 @@
 
 local ADDON, ns = ...
 local MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\media\\"
-local random, floor, min = math.random, math.floor, math.min
+local random, floor, min, max = math.random, math.floor, math.min, math.max
 
 local W, H = 300, 150
 local VEIN_SIZE = 112
 local VEIN_Y = -12
+local GUARD_SIZE = 120 -- Guardian sprites: 256x128 sheets, frame A left half, frame B right half
 local PICK_SIZE = 76
 -- Where the pick and drill touch the vein, relative to the scene's center.
 local PICK_TIP_X, PICK_TIP_Y = -44, -4
@@ -63,6 +64,31 @@ function ns.CreateScene(parent)
     local cracks = { veinLayer("vein_cracks1", 4), veinLayer("vein_cracks2", 4), veinLayer("vein_cracks3", 4) }
     for _, c in ipairs(cracks) do c:Hide() end
     gem:Hide(); ooze:Hide()
+
+    -- A Guardian stands where the vein would be. The vein is hidden while it is up.
+    local guard = CreateFrame("Frame", nil, scene)
+    guard:SetSize(GUARD_SIZE, GUARD_SIZE)
+    guard:SetPoint("CENTER", 0, VEIN_Y)
+    guard:SetFrameLevel(vein:GetFrameLevel())
+    local gTex = guard:CreateTexture(nil, "ARTWORK", nil, 0)
+    gTex:SetAllPoints()
+    local gFlash = guard:CreateTexture(nil, "ARTWORK", nil, 1) -- additive copy for hit flashes
+    gFlash:SetAllPoints()
+    gFlash:SetBlendMode("ADD")
+    gFlash:Hide()
+    guard:Hide()
+
+    -- A copy that plays the death animation while the next block pops in.
+    local ghost = CreateFrame("Frame", nil, scene)
+    ghost:SetSize(GUARD_SIZE, GUARD_SIZE)
+    ghost:SetPoint("CENTER", 0, VEIN_Y)
+    ghost:SetFrameLevel(vein:GetFrameLevel() + 1)
+    local ghostTex = ghost:CreateTexture(nil, "ARTWORK", nil, 0)
+    ghostTex:SetAllPoints()
+    local ghostFlash = ghost:CreateTexture(nil, "ARTWORK", nil, 1)
+    ghostFlash:SetAllPoints()
+    ghostFlash:SetBlendMode("ADD")
+    ghost:Hide()
 
     -- The drill (behind the pick, in front of the vein)
     local drill = CreateFrame("Frame", nil, scene)
@@ -130,13 +156,46 @@ function ns.CreateScene(parent)
     local sparks = pool(10, "spark", "ADD")
 
     local banner = fx:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    banner:SetPoint("TOP", 0, -10)
+    -- Below the layer / level labels, and wrapping inside the clipped scene.
+    banner:SetPoint("TOP", 0, -22)
+    banner:SetWidth(280)
+    banner:SetWordWrap(true)
+    banner:SetJustifyH("CENTER")
     banner:SetShadowOffset(1, -1)
     banner:Hide()
 
     local layerLabel = fx:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     layerLabel:SetPoint("TOPLEFT", 7, -6)
     layerLabel:SetShadowOffset(1, -1)
+
+    local levelLabel = fx:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    levelLabel:SetPoint("TOPRIGHT", -7, -6)
+    levelLabel:SetShadowOffset(1, -1)
+
+    -- Miner XP bar along the bottom edge, inside the border. It takes the mouse for its tooltip.
+    local xpBar = CreateFrame("StatusBar", nil, scene)
+    xpBar:SetSize(W - 4, 6)
+    xpBar:SetPoint("BOTTOM", 0, 2)
+    xpBar:SetFrameLevel(fx:GetFrameLevel() + 1)
+    xpBar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    xpBar:SetStatusBarColor(0.75, 0.55, 1.0)
+    xpBar:SetMinMaxValues(0, 1)
+    xpBar:EnableMouse(true)
+    local xpBg = xpBar:CreateTexture(nil, "BACKGROUND")
+    xpBg:SetAllPoints()
+    xpBg:SetColorTexture(0, 0, 0, 0.5)
+    S.xpBar = xpBar
+
+    -- Seismic Slam charge: a row of small pips just above the XP bar.
+    local PIPS = 20
+    local pips = {}
+    for i = 1, PIPS do
+        local p = fx:CreateTexture(nil, "OVERLAY")
+        p:SetSize(4, 4)
+        p:SetPoint("BOTTOM", scene, "BOTTOM", (i - (PIPS + 1) / 2) * 6, 11)
+        p:Hide()
+        pips[i] = p
+    end
 
     ------------------------------------------------------------------
     -- Particles
@@ -156,9 +215,10 @@ function ns.CreateScene(parent)
         c.alive = true
     end
 
-    local function spawnSpark(x, y, size, r, g, b, life)
+    -- vy: optional upward drift in px/s (healing sparks rise).
+    local function spawnSpark(x, y, size, r, g, b, life, vy)
         local s = sparks:next()
-        s.x, s.y, s.size = x, y, size
+        s.x, s.y, s.size, s.vy = x, y, size, vy
         s.t, s.life = 0, life or 0.35
         s.tex:SetVertexColor(r, g, b)
         s.tex:ClearAllPoints()
@@ -205,6 +265,11 @@ function ns.CreateScene(parent)
                     local size = s.size * (0.4 + 0.8 * min(1, f * 3))
                     s.tex:SetSize(size, size)
                     s.tex:SetAlpha(1 - f)
+                    if s.vy then
+                        s.y = s.y + s.vy * dt
+                        s.tex:ClearAllPoints()
+                        s.tex:SetPoint("CENTER", fx, "CENTER", s.x, s.y)
+                    end
                 end
             end
         end
@@ -231,6 +296,7 @@ function ns.CreateScene(parent)
     ------------------------------------------------------------------
     local look            -- current block look (colors, kind)
     local shake = 0       -- vein shake time left
+    local sceneShake = 0  -- whole-scene shake time left (Guardian spawn, Seismic Slam)
     local pop = 1         -- 0..1 pop-in progress for a new vein
     local pendingImpact   -- seconds until the pick lands
     local pendingCrit
@@ -242,15 +308,34 @@ function ns.CreateScene(parent)
     local jx, jy = 0, 0
     local twinkle = 0
     local bannerT = 0
+    local bannerQueue = {}
+    -- Guardian animation
+    local guardT = 0         -- idle clock (bob and frame swap)
+    local guardFrame = 0     -- 0 = frame A, 1 = frame B
+    local spawn = 1          -- 0..1 spawn progress
+    local flashT = 0         -- hit flash time left
+    local drillFlashAcc = 0
+    local healing, healAcc = false, 0
+    local dying = 1          -- 0..1 death animation progress (1 = done)
+    local pipFlash = 0
+    local slamCount, slamTotal
+
+    local function isGuardian() return look and look.kind == "guardian" end
 
     local function oreColor()
         if not look then return 0.8, 0.8, 0.8 end
+        if look.kind == "guardian" and look.color then return rgb(look.color) end
         if look.kind == "gem" then return rgb(look.gemColor) end
         return rgb(look.oreColor)
     end
 
+    local function setGuardFrame(tex, frame)
+        tex:SetTexCoord(frame * 0.5, frame * 0.5 + 0.5, 0, 1)
+    end
+
     local function impact(crit)
         shake = crit and 0.18 or 0.1
+        if isGuardian() then flashT = 0.08 end
         local r, g, b = oreColor()
         for _ = 1, crit and 9 or 5 do
             if random() < 0.5 then spawnChip(PICK_TIP_X, PICK_TIP_Y, -1, r, g, b)
@@ -263,14 +348,35 @@ function ns.CreateScene(parent)
         end
     end
 
+    local function showBanner(text, r, g, b)
+        banner:SetText(text)
+        banner:SetTextColor(r or 1, g or 0.82, b or 0)
+        banner:SetAlpha(1)
+        banner:Show()
+        bannerT = 2.5
+    end
+
     ------------------------------------------------------------------
     -- Public methods
     ------------------------------------------------------------------
-    -- look = { kind, oreColor, gemColor, rockTint, wallTint }
+    -- look = { kind, oreColor, gemColor, rockTint, wallTint, [sprite, color, tint] for Guardians }
     function S:SetLook(l)
+        local wasGuardian = isGuardian()
         look = l
-        rock:SetVertexColor(rgb(l.rockTint))
         wall:SetVertexColor(rgb(l.wallTint))
+        if l.kind == "guardian" then
+            vein:Hide()
+            gTex:SetTexture(MEDIA .. (l.sprite or "g_wolf"))
+            gFlash:SetTexture(MEDIA .. (l.sprite or "g_wolf"))
+            if l.tint then gTex:SetVertexColor(rgb(l.tint)) else gTex:SetVertexColor(1, 1, 1) end
+            setGuardFrame(gTex, guardFrame); setGuardFrame(gFlash, guardFrame)
+            guard:Show()
+            if not wasGuardian then spawn = 0 end
+            return
+        end
+        guard:Hide()
+        vein:Show()
+        rock:SetVertexColor(rgb(l.rockTint))
         if l.kind == "gem" then
             ore:Hide(); gem:Show(); gem:SetVertexColor(rgb(l.gemColor))
         else
@@ -279,9 +385,10 @@ function ns.CreateScene(parent)
         ooze:SetShown(l.kind == "ooze")
     end
 
-    -- frac = HP left (1 = full). Cracks appear as the vein weakens.
+    -- frac = HP left (1 = full). Cracks appear as the vein weakens (not on Guardians).
     function S:SetDamage(frac)
         local stage = (frac > 0.75 and 0) or (frac > 0.5 and 1) or (frac > 0.25 and 2) or 3
+        if isGuardian() then stage = 0 end
         for i, c in ipairs(cracks) do c:SetShown(i == stage) end
     end
 
@@ -307,6 +414,30 @@ function ns.CreateScene(parent)
 
     function S:SetLayerText(text) layerLabel:SetText(text) end
 
+    -- frac = progress through the current level (0..1).
+    function S:SetXP(frac, level)
+        xpBar:SetValue(max(0, min(1, frac)))
+        levelLabel:SetText(("|cffbb88ffLv %d|r"):format(level))
+    end
+
+    -- count = clicks charged (nil hides the meter, i.e. Seismic Slam not learned).
+    function S:SetSlam(count, total)
+        slamCount, slamTotal = count, total
+        for i, p in ipairs(pips) do
+            if not count or i > total then
+                p:Hide()
+            else
+                p:Show()
+                if pipFlash > 0 then p:SetColorTexture(1, 1, 1, 1)
+                elseif i <= count then p:SetColorTexture(1, 0.7, 0.2, 1)
+                else p:SetColorTexture(0, 0, 0, 0.6) end
+            end
+        end
+    end
+
+    -- Green sparks rise over a Guardian while it heals.
+    function S:SetHealing(on) healing = on and true or false end
+
     function S:Swing(crit)
         if pendingImpact then impact(pendingCrit) end -- rapid clicks: land the previous swing now
         swingHandle:Stop(); swingHead:Stop()
@@ -314,23 +445,51 @@ function ns.CreateScene(parent)
         pendingImpact, pendingCrit = 0.13, crit
     end
 
+    -- Seismic Slam: the whole scene shakes, a big spark at the impact point, the pips flash.
+    function S:Slam()
+        sceneShake = 0.3
+        pipFlash = 0.25
+        spawnSpark(PICK_TIP_X, PICK_TIP_Y, 90, 1, 0.6, 0.2, 0.45)
+        if slamCount then self:SetSlam(slamCount, slamTotal) end
+    end
+
+    -- The current block breaks. A Guardian gets a death animation instead of a plain burst.
     function S:Break()
         if not scene:IsVisible() then return end
         local r, g, b = oreColor()
-        for _ = 1, 12 do
-            spawnChip((random() - 0.5) * 50, VEIN_Y + (random() - 0.5) * 40, random() < 0.5 and -1 or 1,
-                random() < 0.6 and r or 0.6, random() < 0.6 and g or 0.58, random() < 0.6 and b or 0.55)
+        if isGuardian() then
+            ghostTex:SetTexture(MEDIA .. (look.sprite or "g_wolf"))
+            ghostFlash:SetTexture(MEDIA .. (look.sprite or "g_wolf"))
+            if look.tint then ghostTex:SetVertexColor(rgb(look.tint)) else ghostTex:SetVertexColor(1, 1, 1) end
+            setGuardFrame(ghostTex, guardFrame); setGuardFrame(ghostFlash, guardFrame)
+            ghost:SetSize(GUARD_SIZE, GUARD_SIZE)
+            ghost:SetAlpha(1)
+            ghostFlash:SetAlpha(1)
+            ghost:Show()
+            dying = 0
+            for _ = 1, 20 do
+                spawnChip((random() - 0.5) * 70, VEIN_Y + (random() - 0.5) * 60, random() < 0.5 and -1 or 1, r, g, b)
+            end
+            spawnSpark(0, VEIN_Y, 110, 1, 1, 1, 0.4)
+            self:Celebrate(look.color or { 1, 1, 1 })
+        else
+            for _ = 1, 12 do
+                spawnChip((random() - 0.5) * 50, VEIN_Y + (random() - 0.5) * 40, random() < 0.5 and -1 or 1,
+                    random() < 0.6 and r or 0.6, random() < 0.6 and g or 0.58, random() < 0.6 and b or 0.55)
+            end
+            spawnSpark(0, VEIN_Y, 70, r, g, b, 0.3)
         end
-        spawnSpark(0, VEIN_Y, 70, r, g, b, 0.3)
         pop = 0
     end
 
+    -- Banners queue up, so a kill, a level-up and a new layer at once all get seen.
     function S:Banner(text, r, g, b)
-        banner:SetText(text)
-        banner:SetTextColor(r or 1, g or 0.82, b or 0)
-        banner:SetAlpha(1)
-        banner:Show()
-        bannerT = 2.5
+        if bannerT > 0 then
+            if #bannerQueue < 4 then bannerQueue[#bannerQueue + 1] = { text, r, g, b } end
+            if bannerT > 1.2 then bannerT = 1.2 end -- hurry the current one along
+            return
+        end
+        showBanner(text, r, g, b)
     end
 
     function S:Celebrate(color)
@@ -342,6 +501,45 @@ function ns.CreateScene(parent)
     ------------------------------------------------------------------
     -- Animation loop (only runs while the window is visible)
     ------------------------------------------------------------------
+    local function updateGuardian(dt, sx, sy)
+        guardT = guardT + dt
+        local frame = floor(guardT / 0.5) % 2
+        if frame ~= guardFrame then
+            guardFrame = frame
+            setGuardFrame(gTex, frame); setGuardFrame(gFlash, frame)
+        end
+        local bob = math.sin(guardT * 2.4) * 2
+        local drop = 0
+        if spawn < 1 then
+            spawn = min(1, spawn + dt / 0.3)
+            drop = 6 * (1 - spawn)
+            guard:SetAlpha(spawn)
+            if spawn >= 1 then sceneShake = max(sceneShake, 0.2) end
+        end
+        guard:SetPoint("CENTER", sx, VEIN_Y + bob + drop + sy)
+
+        -- hit flashes: every pick impact, and the drill at most every 0.3 s
+        if drillLevel > 0 and slide >= 1 then
+            drillFlashAcc = drillFlashAcc + dt
+            if drillFlashAcc >= 0.3 then drillFlashAcc = 0; flashT = max(flashT, 0.08) end
+        end
+        if flashT > 0 then
+            flashT = flashT - dt
+            gFlash:SetAlpha(0.7)
+            gFlash:Show()
+        else
+            gFlash:Hide()
+        end
+
+        if healing then
+            healAcc = healAcc + dt
+            if healAcc >= 1 then
+                healAcc = 0
+                spawnSpark((random() - 0.5) * 50, VEIN_Y + (random() - 0.5) * 40, 16, 0.4, 1, 0.4, 0.9, 30)
+            end
+        end
+    end
+
     scene:SetScript("OnUpdate", function(_, dt)
         if dt > 0.1 then dt = 0.1 end
 
@@ -350,11 +548,19 @@ function ns.CreateScene(parent)
             if pendingImpact <= 0 then pendingImpact = nil; impact(pendingCrit) end
         end
 
+        -- whole-scene shake moves everything in front of the wall
+        local sx, sy = 0, 0
+        if sceneShake > 0 then
+            sceneShake = sceneShake - dt
+            sx, sy = random(-3, 3), random(-3, 3)
+        end
+        pick:SetPoint("BOTTOMLEFT", scene, "CENTER", PICK_TIP_X - PICK_SIZE * 0.87 + sx, PICK_TIP_Y - PICK_SIZE * 0.53 + sy)
+
         -- vein: shake when hit, pop in when new
-        local ox, oy = 0, 0
+        local ox, oy = sx, sy
         if shake > 0 then
             shake = shake - dt
-            ox, oy = random(-2, 2), random(-2, 2)
+            ox, oy = ox + random(-2, 2), oy + random(-2, 2)
         end
         vein:SetPoint("CENTER", ox, VEIN_Y + oy)
         if pop < 1 then
@@ -362,6 +568,23 @@ function ns.CreateScene(parent)
             local s = 0.55 + 0.45 * pop
             vein:SetSize(VEIN_SIZE * s, VEIN_SIZE * s)
             vein:SetAlpha(pop)
+        end
+
+        if isGuardian() then updateGuardian(dt, ox, oy) end
+
+        -- death: white flash, then grow to 115% while fading out over 0.6 s
+        if dying < 1 then
+            dying = min(1, dying + dt / 0.6)
+            local s = 1 + 0.15 * dying
+            ghost:SetSize(GUARD_SIZE * s, GUARD_SIZE * s)
+            ghost:SetAlpha(1 - dying)
+            ghostFlash:SetAlpha(max(0, 1 - dying * 4))
+            if dying >= 1 then ghost:Hide() end
+        end
+
+        if pipFlash > 0 then
+            pipFlash = pipFlash - dt
+            if pipFlash <= 0 and slamCount then S:SetSlam(slamCount, slamTotal) end
         end
 
         -- drill: slide in, spin the bit, shake, throw chips and smoke
@@ -380,7 +603,7 @@ function ns.CreateScene(parent)
                 jx, jy = (random() - 0.5) * 1.6 * drillMult, (random() - 0.5) * 1.6 * drillMult
             end
             drill:ClearAllPoints()
-            drill:SetPoint("LEFT", scene, "CENTER", DRILL_TIP_X - 3 + offset + jx, DRILL_TIP_Y + jy)
+            drill:SetPoint("LEFT", scene, "CENTER", DRILL_TIP_X - 3 + offset + jx + sx, DRILL_TIP_Y + jy + sy)
 
             if slide >= 1 then
                 chipAcc = chipAcc + dt * 3 * drillMult
@@ -410,7 +633,13 @@ function ns.CreateScene(parent)
 
         if bannerT > 0 then
             bannerT = bannerT - dt
-            if bannerT <= 0 then banner:Hide() elseif bannerT < 0.8 then banner:SetAlpha(bannerT / 0.8) end
+            if bannerT <= 0 then
+                banner:Hide()
+                local nextBanner = table.remove(bannerQueue, 1)
+                if nextBanner then showBanner(nextBanner[1], nextBanner[2], nextBanner[3], nextBanner[4]) end
+            elseif bannerT < 0.8 then
+                banner:SetAlpha(bannerT / 0.8)
+            end
         end
 
         updateParticles(dt)

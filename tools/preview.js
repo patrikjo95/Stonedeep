@@ -1,6 +1,7 @@
 // Renders a PNG preview of the textures in ../media, tinted roughly as in game,
 // so the art can be checked without starting WoW.
 // Run with:  node tools/preview.js   -> writes stonedeep-preview.png in the temp folder
+//            and stonedeep-guardians.png (both frames of every Guardian sheet)
 // Optional:  node tools/preview.js out.png
 
 const fs = require("fs"), zlib = require("zlib"), path = require("path"), os = require("os");
@@ -18,7 +19,7 @@ function readTGA(name) {
   return { w, h, d };
 }
 
-const W = 640, H = 300, C = new Float32Array(W * H * 3);
+let W = 640, H = 300, C = new Float32Array(W * H * 3);
 // Draw texture `name` at (x0,y0) scaled to `size`, tinted. sx/sw pick a slice (for sprite sheets).
 function blit(name, x0, y0, size, tint = [1, 1, 1], sx = 0, sw = null) {
   const t = readTGA(name);
@@ -52,6 +53,7 @@ blit("vein_ore", 520, 10, [110, 110], [0.35, 0.85, 0.7]);
 blit("vein_ooze", 520, 10, [110, 110]);
 
 // Minimal PNG encoder
+function writePNG(file) {
 const raw = Buffer.alloc((W * 3 + 1) * H);
 for (let y = 0; y < H; y++) for (let x = 0; x < W * 3; x++)
   raw[y * (W * 3 + 1) + 1 + x] = Math.round(Math.min(1, C[y * W * 3 + x]) * 255);
@@ -66,6 +68,20 @@ const chunk = (type, data) => {
 };
 const ihdr = Buffer.alloc(13);
 ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; ihdr[9] = 2;
-fs.writeFileSync(OUT, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+fs.writeFileSync(file, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
   chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
-console.log("wrote " + OUT);
+console.log("wrote " + file);
+}
+writePNG(OUT);
+
+// Guardians: frame A and B of each sheet side by side, about the in-game size, over the cave wall.
+const GUARDIANS = ["g_wolf", "g_kobold", "g_hogger", "g_trogg", "g_rockele", "g_taskmaster",
+  "g_corehound", "g_firelord", "g_moltengiant", "g_lavasurger"].filter((n) => fs.existsSync(path.join(MEDIA, n + ".tga")));
+W = 4 * 2 * 128 + 5 * 16; H = 3 * 128 + 4 * 16; C = new Float32Array(W * H * 3);
+blit("wall", 0, 0, [W, H], [0.55, 0.45, 0.35]);
+GUARDIANS.forEach((n, k) => {
+  const x = 16 + (k % 4) * (256 + 16), y = 16 + Math.floor(k / 4) * (128 + 16);
+  blit(n, x, y, [128, 128], [1, 1, 1], 0, 128);
+  blit(n, x + 128, y, [128, 128], [1, 1, 1], 128, 128);
+});
+writePNG(OUT.replace(/(.png)?$/i, "") .replace(/-preview$/, "") + "-guardians.png");
