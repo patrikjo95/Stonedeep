@@ -1,0 +1,15 @@
+{
+  "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+  "runtime.version": "Lua 5.1",
+  "workspace.library": [
+    "${env:LOCALAPPDATA}/Programs/wow-api/Annotations/Core"
+  ],
+  "workspace.ignoreDir": ["tools"],
+  "workspace.checkThirdParty": false,
+  "diagnostics.globals": [
+    "StonedeepDB",
+    "Stonedeep_Toggle",
+    "SLASH_STONEDEEP1",
+    "SLASH_STONEDEEP2"
+  ]
+}

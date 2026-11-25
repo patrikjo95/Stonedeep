@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: Stonedeep
+## Notes: An idle mining game for flight paths and long runs. /dig to play.
+## Author: You
+## Version: 0.1.0
+## SavedVariables: StonedeepDB
+## IconTexture: Interface\Icons\Trade_Mining
+## AddonCompartmentFunc: Stonedeep_Toggle
+
+Scene.lua
+Stonedeep.lua
