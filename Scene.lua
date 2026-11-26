@@ -120,6 +120,12 @@ function ns.CreateScene(parent)
     local head = pick:CreateTexture(nil, "ARTWORK", nil, 1)
     head:SetAllPoints()
     head:SetTexture(MEDIA .. "pick_head")
+    -- Recklessness (red) and Cold Blood (icy blue) light the pick head up.
+    local headGlow = pick:CreateTexture(nil, "ARTWORK", nil, 2)
+    headGlow:SetAllPoints()
+    headGlow:SetTexture(MEDIA .. "pick_head")
+    headGlow:SetBlendMode("ADD")
+    headGlow:Hide()
 
     local originX, originY = PICK_SIZE * 3.5 / 32, PICK_SIZE * 2.5 / 32
     local function swingAnim(tex)
@@ -132,7 +138,30 @@ function ns.CreateScene(parent)
         down:SetOrigin("BOTTOMLEFT", originX, originY)
         return g
     end
-    local swingHandle, swingHead = swingAnim(handle), swingAnim(head)
+    local swingHandle, swingHead, swingGlow = swingAnim(handle), swingAnim(head), swingAnim(headGlow)
+
+    -- Goblin Land Mines lie on the cave floor, one per stocked mine (up to 7), lights blinking.
+    local MINE_SIZE = VEIN_SIZE / 4
+    local FLOOR_Y = 8 -- just above the XP bar
+    local mineLayer = CreateFrame("Frame", nil, scene)
+    mineLayer:SetAllPoints()
+    mineLayer:SetFrameLevel(vein:GetFrameLevel() + 3)
+    local mines = {}
+    local function mineX(i) return (i - 4) * (MINE_SIZE + 2) end
+    for i = 1, 7 do
+        local m = mineLayer:CreateTexture(nil, "ARTWORK", nil, 0)
+        m:SetSize(MINE_SIZE, MINE_SIZE)
+        m:SetPoint("BOTTOM", scene, "BOTTOM", mineX(i), FLOOR_Y)
+        m:SetTexture(MEDIA .. "landmine")
+        m:Hide()
+        local blink = mineLayer:CreateTexture(nil, "ARTWORK", nil, 1)
+        blink:SetAllPoints(m)
+        blink:SetTexture(MEDIA .. "landmine")
+        blink:SetBlendMode("ADD")
+        blink:SetVertexColor(1, 0.15, 0.1)
+        blink:Hide()
+        mines[i] = { tex = m, blink = blink }
+    end
 
     -- Effects layer on top of everything
     local fx = CreateFrame("Frame", nil, scene)
@@ -153,7 +182,33 @@ function ns.CreateScene(parent)
     end
     local chips = pool(28, "chip")
     local smokes = pool(8, "smoke")
-    local sparks = pool(10, "spark", "ADD")
+    local sparks = pool(24, "spark", "ADD")
+    -- Gadget art: 32x32 textures are drawn at a quarter of the vein (same pixel size),
+    -- the 64x64 explosion at half of it.
+    local booms = pool(8, "explosion", "ADD")
+    local sticks = pool(3, "dynamite")
+    local balls = pool(2, "chip")       -- grenades: a dark chip on an arc
+    local flyMines = pool(7, "landmine") -- mines on their way to go off
+
+    -- Seaforium Charge: a white flash in the shape of the vein.
+    local seaFlash = fx:CreateTexture(nil, "OVERLAY")
+    seaFlash:SetTexture(MEDIA .. "vein_rock")
+    seaFlash:SetBlendMode("ADD")
+    seaFlash:SetSize(VEIN_SIZE * 1.05, VEIN_SIZE * 1.05)
+    seaFlash:SetPoint("CENTER", fx, "CENTER", 0, VEIN_Y)
+    seaFlash:Hide()
+
+    -- Explosive Sheep and the Mechanical Dragonling use their round item icons for now
+    -- (no sprites for them yet).
+    local ROUND_MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+    local sheep = fx:CreateTexture(nil, "ARTWORK")
+    sheep:SetSize(26, 26)
+    sheep:SetMask(ROUND_MASK)
+    sheep:Hide()
+    local dragon = fx:CreateTexture(nil, "ARTWORK")
+    dragon:SetSize(26, 26)
+    dragon:SetMask(ROUND_MASK)
+    dragon:Hide()
 
     local banner = fx:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     -- Below the layer / level labels, and wrapping inside the clipped scene.
@@ -235,6 +290,57 @@ function ns.CreateScene(parent)
         s.alive = true
     end
 
+    -- An explosion burst: grows and fades out. size = finished width in px.
+    local function spawnBoom(x, y, size, life, r, g, b)
+        local e = booms:next()
+        e.x, e.y, e.size = x, y, size
+        e.t, e.life = 0, life or 0.45
+        e.tex:SetVertexColor(r or 1, g or 1, b or 1)
+        e.tex:ClearAllPoints()
+        e.tex:SetPoint("CENTER", fx, "CENTER", x, y)
+        e.tex:SetSize(size * 0.5, size * 0.5)
+        e.tex:SetAlpha(1)
+        e.tex:Show()
+        e.alive = true
+    end
+
+    -- Something thrown along an arc from (x0, y0) to (x1, y1) over `life` seconds; onLand runs
+    -- when it gets there. spin = radians per second.
+    local function throw(p, x0, y0, x1, y1, life, arc, size, spin, onLand)
+        local o = p:next()
+        if o.alive and o.onLand then o.onLand() end -- reusing one still in the air: land it now
+        o.x0, o.y0, o.x1, o.y1, o.arc, o.spin, o.onLand = x0, y0, x1, y1, arc, spin, onLand
+        o.t, o.life = 0, life
+        o.tex:SetSize(size, size)
+        o.tex:SetRotation(0)
+        o.tex:ClearAllPoints()
+        o.tex:SetPoint("CENTER", fx, "CENTER", x0, y0)
+        o.tex:Show()
+        o.alive = true
+        return o
+    end
+    local function updateThrown(p, dt)
+        for k = 1, #p do
+            local o = p[k]
+            if o.alive then
+                o.t = o.t + dt
+                local f = min(1, o.t / o.life)
+                local x = o.x0 + (o.x1 - o.x0) * f
+                local y = o.y0 + (o.y1 - o.y0) * f + o.arc * 4 * f * (1 - f)
+                o.tex:ClearAllPoints()
+                o.tex:SetPoint("CENTER", fx, "CENTER", x, y)
+                if o.spin ~= 0 then o.tex:SetRotation(o.spin * o.t) end
+                if f >= 1 then
+                    o.alive = false
+                    o.tex:Hide()
+                    local land = o.onLand
+                    o.onLand = nil
+                    if land then land() end
+                end
+            end
+        end
+    end
+
     local function updateParticles(dt)
         for k = 1, #chips do
             local c = chips[k]
@@ -289,6 +395,23 @@ function ns.CreateScene(parent)
                 end
             end
         end
+        for k = 1, #booms do
+            local e = booms[k]
+            if e.alive then
+                e.t = e.t + dt
+                if e.t >= e.life then
+                    e.alive = false; e.tex:Hide()
+                else
+                    local f = e.t / e.life
+                    local size = e.size * (0.5 + 0.6 * min(1, f * 2.5))
+                    e.tex:SetSize(size, size)
+                    e.tex:SetAlpha(f < 0.4 and 1 or (1 - f) / 0.6)
+                end
+            end
+        end
+        updateThrown(sticks, dt)
+        updateThrown(balls, dt)
+        updateThrown(flyMines, dt)
     end
 
     ------------------------------------------------------------------
@@ -319,6 +442,20 @@ function ns.CreateScene(parent)
     local dying = 1          -- 0..1 death animation progress (1 = done)
     local pipFlash = 0
     local slamCount, slamTotal
+    local shakeAmp = 3       -- whole-scene shake strength in px
+    -- Gadgets and class effects
+    local shownMines = 0
+    local mineT = 0          -- clock for the blinking lights
+    local boots, bootsAcc = false, 0
+    local burning, burnAcc = false, 0
+    local sieve = 0
+    local reckless, coldT = false, 0
+    local dragonOn, dragonT = false, 0
+    local sheepT, sheepLife -- sheep walking in: time so far and walk time (nil = no sheep)
+    local seaT = 0           -- Seaforium flash time left
+    local mineQueue = {}     -- mines still to go off (Guardian: one every 0.1 s)
+    -- Up and right of the vein, above the drill: clear of the pick and its swing.
+    local DRAGON_X, DRAGON_Y = 84, 30
 
     local function isGuardian() return look and look.kind == "guardian" end
 
@@ -440,14 +577,14 @@ function ns.CreateScene(parent)
 
     function S:Swing(crit)
         if pendingImpact then impact(pendingCrit) end -- rapid clicks: land the previous swing now
-        swingHandle:Stop(); swingHead:Stop()
-        swingHandle:Play(); swingHead:Play()
+        swingHandle:Stop(); swingHead:Stop(); swingGlow:Stop()
+        swingHandle:Play(); swingHead:Play(); swingGlow:Play()
         pendingImpact, pendingCrit = 0.13, crit
     end
 
     -- Seismic Slam: the whole scene shakes, a big spark at the impact point, the pips flash.
     function S:Slam()
-        sceneShake = 0.3
+        sceneShake, shakeAmp = 0.3, 3
         pipFlash = 0.25
         spawnSpark(PICK_TIP_X, PICK_TIP_Y, 90, 1, 0.6, 0.2, 0.45)
         if slamCount then self:SetSlam(slamCount, slamTotal) end
@@ -499,6 +636,178 @@ function ns.CreateScene(parent)
     end
 
     ------------------------------------------------------------------
+    -- Gadgets and class effects
+    ------------------------------------------------------------------
+    local function blastAt(x, y, size, r, g, b)
+        spawnBoom(x, y, size, 0.45, r, g, b)
+        for _ = 1, 6 do spawnChip(x, y, random() < 0.5 and -1 or 1, 1, 0.6 + random() * 0.3, 0.2) end
+        if isGuardian() then flashT = 0.12 end
+        shake = 0.15
+        sceneShake, shakeAmp = max(sceneShake, 0.2), 2
+    end
+
+    -- A stick of Dynamite flies at the vein and goes off. from = "dragon" when the Dragonling threw it.
+    function S:Dynamite(from, pyro)
+        if not scene:IsVisible() then return end
+        local x0, y0 = PICK_TIP_X - 10, PICK_TIP_Y + 10
+        if from == "dragon" then x0, y0 = DRAGON_X, DRAGON_Y end
+        local x1, y1 = (random() - 0.5) * 30, VEIN_Y + (random() - 0.5) * 30
+        local stick = throw(sticks, x0, y0, x1, y1, 0.3, 26, MINE_SIZE, -9, function()
+            if pyro then blastAt(x1, y1, VEIN_SIZE * 0.85, 1, 0.55, 0.35)
+            else blastAt(x1, y1, VEIN_SIZE / 2) end
+        end)
+        stick.tex:SetVertexColor(1, 1, 1)
+        spawnSpark(x0, y0 + 10, 10, 1, 0.8, 0.3, 0.3) -- the fuse catching
+    end
+
+    -- An Explosive Sheep trots in from the right; it goes off when it reaches the vein.
+    function S:Sheep(walk, icon)
+        if not scene:IsVisible() then return end
+        sheep:SetTexture(icon)
+        sheep:Show()
+        sheepT, sheepLife = 0, walk
+    end
+
+    function S:SetDragonling(on, icon)
+        on = on and true or false
+        if on and not dragonOn then dragon:SetTexture(icon) end
+        dragonOn = on
+        dragon:SetShown(on)
+    end
+    function S:DragonHit(crit)
+        if not dragonOn or not scene:IsVisible() then return end
+        spawnSpark(DRAGON_X - 10, DRAGON_Y - 6, 10, 1, 0.75, 0.3, 0.2)
+        spawnSpark(34, VEIN_Y + 18, crit and 26 or 14, 1, 0.85, 0.4, 0.25)
+        if isGuardian() then flashT = max(flashT, 0.06) end
+    end
+
+    -- A grenade lobbed at the Guardian: a small blast, and its healing stops for a moment.
+    function S:Grenade()
+        if not scene:IsVisible() then return end
+        local x1, y1 = (random() - 0.5) * 30, VEIN_Y + 10
+        local ball = throw(balls, PICK_TIP_X - 30, PICK_TIP_Y + 20, x1, y1, 0.5, 40, 7, 0, function()
+            blastAt(x1, y1, VEIN_SIZE / 3)
+        end)
+        ball.tex:SetVertexColor(0.30, 0.32, 0.28)
+    end
+
+    -- Seaforium Charge: white flash, then the usual crumble (Break).
+    function S:Seaforium()
+        if not scene:IsVisible() then return end
+        seaT = 0.3
+        seaFlash:SetAlpha(1)
+        seaFlash:Show()
+    end
+
+    function S:SetMines(n)
+        shownMines = min(#mines, n or 0)
+        for i, m in ipairs(mines) do
+            m.tex:SetShown(i <= shownMines)
+            m.blink:SetShown(i <= shownMines)
+        end
+    end
+
+    -- n mines go off. guardian: all of them, 0.1 s apart, at the Guardian. Otherwise one
+    -- mine jumps into the Ooze vein. stock = mines stocked before these went off (the floor
+    -- row is only redrawn on the next refresh, so it can't be read from shownMines).
+    function S:MinesGo(n, guardian, stock)
+        if not scene:IsVisible() then return end
+        local from = guardian and 1 or max(1, min(#mines, stock or shownMines))
+        for k = 0, n - 1 do
+            mineQueue[#mineQueue + 1] = { t = k * 0.1, i = min(#mines, from + k) }
+        end
+        self:SetMines(max(0, (stock or shownMines) - n)) -- the used ones leave the floor now
+    end
+    local function launchMine(i)
+        local x0 = mineX(i)
+        local x1, y1 = (random() - 0.5) * 50, VEIN_Y + (random() - 0.5) * 40
+        throw(flyMines, x0, FLOOR_Y - 75 + MINE_SIZE / 2, x1, y1, 0.25, 30, MINE_SIZE, 6, function()
+            blastAt(x1, y1, VEIN_SIZE / 2)
+        end)
+    end
+
+    function S:SetBoots(on) boots = on and true or false end
+    function S:SetBurning(on) burning = on and true or false end
+    function S:SetSieve(level) sieve = level or 0 end
+    function S:SetReckless(on) reckless = on and true or false end
+    function S:ColdBlood() coldT = 0.6 end
+
+    local fxT = 0
+    local function updateGadgetFx(dt)
+        fxT = fxT + dt
+        -- mine lights
+        if shownMines > 0 then
+            mineT = mineT + dt
+            for i = 1, shownMines do
+                mines[i].blink:SetAlpha(max(0, math.sin(mineT * 5 + i * 1.3)) * 0.6)
+            end
+        end
+        -- mines going off
+        for k = #mineQueue, 1, -1 do
+            local q = mineQueue[k]
+            q.t = q.t - dt
+            if q.t <= 0 then
+                table.remove(mineQueue, k)
+                launchMine(q.i)
+            end
+        end
+        -- the sheep walks in, bobbing, and goes off at the vein (1.5x blast)
+        if sheepT then
+            sheepT = sheepT + dt
+            local f = min(1, sheepT / sheepLife)
+            local x = 160 - 140 * f
+            sheep:ClearAllPoints()
+            sheep:SetPoint("BOTTOM", scene, "BOTTOM", x, FLOOR_Y + math.abs(math.sin(sheepT * 14)) * 3)
+            if f >= 1 then
+                sheepT = nil
+                sheep:Hide()
+                blastAt(20, VEIN_Y - 20, VEIN_SIZE * 0.75)
+            end
+        end
+        -- the dragonling hovers by the vein
+        if dragonOn then
+            dragonT = dragonT + dt
+            dragon:ClearAllPoints()
+            dragon:SetPoint("CENTER", fx, "CENTER", DRAGON_X, DRAGON_Y + math.sin(dragonT * 3) * 3)
+        end
+        -- Seaforium flash: two quick pulses
+        if seaT > 0 then
+            seaT = seaT - dt
+            if seaT <= 0 then seaFlash:Hide()
+            else seaFlash:SetAlpha((seaT > 0.2 or seaT < 0.12) and min(1, seaT / 0.12) or 0.1) end
+        end
+        -- Rocket Boots: a little flame under the pick while travelling
+        if boots then
+            bootsAcc = bootsAcc + dt
+            if bootsAcc >= 0.08 then
+                bootsAcc = 0
+                spawnSpark(-102 + (random() - 0.5) * 6, -46, 9 + random() * 4, 1, 0.5 + random() * 0.3, 0.1, 0.25, -40)
+            end
+        end
+        -- Ignite: flames licking up the vein
+        if burning then
+            burnAcc = burnAcc + dt
+            if burnAcc >= 0.12 then
+                burnAcc = 0
+                spawnSpark((random() - 0.5) * 60, VEIN_Y - 20 + random() * 30, 12 + random() * 8, 1, 0.45, 0.1, 0.5, 35)
+            end
+        end
+        -- pick glow
+        if coldT > 0 then coldT = coldT - dt end
+        if coldT > 0 then
+            headGlow:SetVertexColor(0.45, 0.75, 1)
+            headGlow:SetAlpha(min(1, coldT / 0.3))
+            headGlow:Show()
+        elseif reckless then
+            headGlow:SetVertexColor(1, 0.2, 0.1)
+            headGlow:SetAlpha(0.5 + 0.3 * math.sin(fxT * 8))
+            headGlow:Show()
+        else
+            headGlow:Hide()
+        end
+    end
+
+    ------------------------------------------------------------------
     -- Animation loop (only runs while the window is visible)
     ------------------------------------------------------------------
     local function updateGuardian(dt, sx, sy)
@@ -514,7 +823,7 @@ function ns.CreateScene(parent)
             spawn = min(1, spawn + dt / 0.3)
             drop = 6 * (1 - spawn)
             guard:SetAlpha(spawn)
-            if spawn >= 1 then sceneShake = max(sceneShake, 0.2) end
+            if spawn >= 1 then sceneShake, shakeAmp = max(sceneShake, 0.2), 3 end
         end
         guard:SetPoint("CENTER", sx, VEIN_Y + bob + drop + sy)
 
@@ -552,7 +861,7 @@ function ns.CreateScene(parent)
         local sx, sy = 0, 0
         if sceneShake > 0 then
             sceneShake = sceneShake - dt
-            sx, sy = random(-3, 3), random(-3, 3)
+            sx, sy = random(-shakeAmp, shakeAmp), random(-shakeAmp, shakeAmp)
         end
         pick:SetPoint("BOTTOMLEFT", scene, "CENTER", PICK_TIP_X - PICK_SIZE * 0.87 + sx, PICK_TIP_Y - PICK_SIZE * 0.53 + sy)
 
@@ -624,10 +933,10 @@ function ns.CreateScene(parent)
         -- twinkles on gem pockets and rare veins
         if look and (look.kind == "gem" or look.kind == "rare") then
             twinkle = twinkle + dt
-            if twinkle > 0.45 then
+            if twinkle > 0.45 / (1 + 0.15 * sieve) then
                 twinkle = 0
                 local r, g, b = oreColor()
-                spawnSpark((random() - 0.5) * 60, VEIN_Y + (random() - 0.5) * 50, 14 + random() * 10, r, g, b, 0.5)
+                spawnSpark((random() - 0.5) * 60, VEIN_Y + (random() - 0.5) * 50, 14 + 1.5 * sieve + random() * 10, r, g, b, 0.5)
             end
         end
 
@@ -642,6 +951,7 @@ function ns.CreateScene(parent)
             end
         end
 
+        updateGadgetFx(dt)
         updateParticles(dt)
     end)
 

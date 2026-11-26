@@ -778,3 +778,72 @@ GUARDIANS.g_lavasurger = {
 };
 
 for (const [name, def] of Object.entries(GUARDIANS)) makeGuardian(name, def);
+
+// ---------- Gadgets: full colour, not tinted. Drawn at 8x8 / 16x16 and scaled 4x, ----------
+// so one art pixel matches the vein and Guardians when shown at their native size.
+const charMap = (img, rows, pal) => rows.forEach((row, y) => [...row].forEach((ch, x) => { if (pal[ch]) img.set(x, y, ...pal[ch]); }));
+
+// Goblin land mine, 32x32: dark iron dome with a red light on top, on a little dirt patch.
+// Centre at x=16, the dirt patch's bottom edge is the bottom of the texture.
+function makeLandmine() {
+  const img = new Img(8, 8);
+  charMap(img, [
+    "....W...",
+    "...KRK..",
+    "..KhmmK.",
+    ".KhmmmdK",
+    ".KbBbBbK",
+    "..KKKKK.",
+    "ssssssss",
+    ".ssssss.",
+  ], {
+    W: [255, 200, 180, 255], R: [225, 40, 30], K: [24, 24, 28], h: [120, 124, 134], m: [74, 76, 86], d: [48, 50, 58],
+    b: [150, 128, 70], B: [96, 80, 44], s: [40, 30, 22, 150],
+  });
+  save(img, "landmine");
+}
+
+// Dynamite, 32x32: upright red stick with a paper band and a lit fuse. Fuse spark at top centre,
+// base of the stick at the bottom centre.
+function makeDynamite() {
+  const img = new Img(8, 8);
+  charMap(img, [
+    "...Yw...",
+    "...yf...",
+    "..KfKK..",
+    "..KhrdK.",
+    "..KTtuK.",
+    "..KhrdK.",
+    "..KhrdK.",
+    "..KKKKK.",
+  ], {
+    Y: [255, 230, 120], w: [255, 255, 230], y: [255, 150, 40], f: [150, 140, 120], K: [40, 16, 14],
+    h: [240, 90, 70], r: [196, 36, 30], d: [128, 20, 20], T: [236, 214, 160], t: [200, 176, 120], u: [150, 128, 84],
+  });
+  save(img, "dynamite");
+}
+
+// Explosion, 64x64: spiky burst with a white-hot core, yellow, orange and a dark red rim,
+// plus a few loose embers. Meant for ADD blend, so everything fades toward black at the edge.
+function makeExplosion() {
+  setSeed(9137);
+  const img = new Img(16, 16);
+  const spikes = [];
+  for (let k = 0; k < 8; k++) spikes.push(0.75 + rnd() * 0.25);
+  const radius = (ang) => {
+    const t = ((ang / (Math.PI * 2)) * 8 + 8) % 8, k = Math.floor(t), f = t - k;
+    const tip = 1 - Math.abs(f - 0.5) * 2;                 // 0 between spikes, 1 at a spike
+    return 4.3 + tip * tip * 3.2 * spikes[k];
+  };
+  const bands = [[0.32, [255, 255, 235]], [0.55, [255, 236, 120]], [0.78, [255, 160, 40]], [1.01, [200, 60, 16]]];
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    const dx = x + 0.5 - 8, dy = y + 0.5 - 8, r = Math.hypot(dx, dy) / radius(Math.atan2(dy, dx) - 0.2);
+    if (r > 1) continue;
+    const [, c] = bands.find(([lim]) => r - (dx + dy) * 0.012 < lim) || bands[3];  // core sits a bit up-left
+    img.set(x, y, ...c, r > 0.78 ? 200 : 255);
+  }
+  for (const [x, y] of [[1, 3], [14, 2], [15, 11], [2, 13], [11, 15]]) img.set(x, y, 230, 110, 30, 200);
+  save(img, "explosion");
+}
+
+makeLandmine(); makeDynamite(); makeExplosion();

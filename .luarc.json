@@ -22,6 +22,9 @@
     "ReloadUI",
     "YES",
     "NO",
+    "OKAY",
+    "CLASS_ICON_TCOORDS",
+    "RAID_CLASS_COLORS",
     "StonedeepTalentFrame",
     "StonedeepResurfaceFrame"
   ]

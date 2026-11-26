@@ -23,7 +23,7 @@ walk(ANNOTATIONS);
 
 // Real WoW globals (UI helpers and global strings) that the annotations don't list.
 for (const n of ["GameTooltip_Hide", "SOUNDKIT", "YES", "NO", "OKAY", "CANCEL", "ReloadUI",
-  "StaticPopup_Show", "StaticPopup_Hide",
+  "StaticPopup_Show", "StaticPopup_Hide", "CLASS_ICON_TCOORDS", "RAID_CLASS_COLORS",
   // Frames this addon creates by name (they become globals).
   "StonedeepFrame", "StonedeepMinimapButton", "StonedeepTalentFrame", "StonedeepResurfaceFrame"]) names.add(n);
 

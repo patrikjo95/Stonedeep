@@ -21,7 +21,7 @@ function readTGA(name) {
 
 let W = 640, H = 300, C = new Float32Array(W * H * 3);
 // Draw texture `name` at (x0,y0) scaled to `size`, tinted. sx/sw pick a slice (for sprite sheets).
-function blit(name, x0, y0, size, tint = [1, 1, 1], sx = 0, sw = null) {
+function blit(name, x0, y0, size, tint = [1, 1, 1], sx = 0, sw = null, add = false) {
   const t = readTGA(name);
   sw = sw || t.w;
   const [tw, th] = size;
@@ -32,7 +32,7 @@ function blit(name, x0, y0, size, tint = [1, 1, 1], sx = 0, sw = null) {
     const X = x0 + x, Y = y0 + y;
     if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
     const o = (Y * W + X) * 3;
-    for (let k = 0; k < 3; k++) C[o + k] = C[o + k] * (1 - a) + (t.d[i + k] / 255) * tint[k] * a;
+    for (let k = 0; k < 3; k++) C[o + k] = (add ? C[o + k] : C[o + k] * (1 - a)) + (t.d[i + k] / 255) * tint[k] * a;
   }
 }
 
@@ -51,6 +51,10 @@ blit("vein_gem", 20, 180, [110, 110], [0.4, 0.9, 0.5]);
 blit("vein_rock", 520, 10, [110, 110], [0.8, 0.8, 0.8]);
 blit("vein_ore", 520, 10, [110, 110], [0.35, 0.85, 0.7]);
 blit("vein_ooze", 520, 10, [110, 110]);
+// Gadgets: land mines on the floor, a dynamite stick, an explosion (ADD blend, like in game).
+blit("landmine", 150, 250, [40, 40]); blit("landmine", 190, 250, [40, 40]);
+blit("dynamite", 420, 230, [48, 48]);
+blit("explosion", 470, 190, [96, 96], [1, 1, 1], 0, null, true);
 
 // Minimal PNG encoder
 function writePNG(file) {
