@@ -22,7 +22,7 @@ local T = {
     offlineEff = 0.5,       -- offline drills work at 50%
     -- A run's length: seconds this run (offline time counts at offlineEff). A full expedition is
     -- fullRun; shorter runs pay a share of the shards and keep no Trophies.
-    fullRun = 1200,
+    fullRun = 2100,
     shardDepth = 1,                      -- shardGain = floor((shardDepth + k^1.5) * min(1, runTime / fullRun)),
                                          -- k = the highest Guardian slain this run
     -- XP and level (per run; the level only unlocks gadgets)
@@ -34,18 +34,27 @@ local T = {
     -- Talent points: only from Guardians, banked and paid on Resurface.
     tpFirst = { 0, 0, 1, 1, 1, 1, 2, 2 }, -- first kill ever (account-wide) of Guardian n
     tpFirstEndless = 1,                  -- first kill of an endless Guardian (n > #GUARDIANS)
-    trophyFrom = 3, trophyCap = 3,       -- repeat kills of n >= 3 give a Trophy, max 3 per run, full runs only
+    trophyFrom = 3, trophyCap = 3,       -- Tributes of n >= 3 give a Trophy, max 3 per run, full runs only
     trophyPerTP = 4,                     -- 4 Trophies = 1 talent point
-    momentum = 0.10,                     -- Slayer's Momentum: x(1 + 0.10)^kills this run, on damage and ore
-    -- Guardians: summoned by the player, in order, once the run has reached n * tierSize
-    gRubble = 0.10, gRubbleCap = 5,      -- ore from damage at 10% rate, max 5 normal blocks per encounter
+    momentum = 0.10,                     -- Slayer's Momentum: x(1 + 0.10)^stacks this run, on damage and ore
+    momentumCap = 15,                    -- at most 15 stacks (endless Tribute chains)
+    -- Guardians: beaten once for good. The lowest unbeaten one can be summoned once the run has
+    -- reached n * tierSize; beaten ones pay a Tribute when you pass their depth.
+    gRubble = 0.10, gRubbleCap = 5,      -- ore from damage at 10% rate, max 5 normal blocks per Guardian per run
     gHealFloor = 0.8,                    -- Guardians heal 80% of their rate at full HP, rising to 100% at 0 HP
-    gTireHalf = 300,                     -- Guardians tire: healing halves every 300 s of the fight,
-                                         -- so any Guardian falls in the end (offline time counts at offlineEff)
+    gTimeBase = 60, gTimePer = 5,        -- encounter seconds = 60 + 5 * min(n, 8) + Lantern (offline at offlineEff)
+    gRegroup = 20,                       -- s before a timed-out Guardian can be summoned again
+    lanternTime = 10,                    -- Miner's Lantern: +10 s per level
+    tributeOre = 0.5,                    -- Tribute of a beaten Guardian: 50% of kill ore, full XP, +1 Momentum
+    oldFoesOre = 0.30, oldFoesTime = 15, -- Bestial Wrath: +30% Tribute ore, +15 s encounter time
     gOreBlocks = 30,                     -- kill ore = 30 normal blocks
     gDpsWindow = 5, gStuckTime = 45,     -- seconds
     gLosingTime = 15,                    -- stuck = fight >= gStuckTime and losing for this long
-    endlessGrowth = 20, endlessRegen = 0.02, -- endless HP per block x20 per Guardian (tuned with tools/sim.js)
+    -- The drill is the engine, the pick the boost - but Guardians need you: the drill (and the
+    -- Explosive Sheep, which is drill-seconds) only does gDrillFrac to them, your own clicks
+    -- (and their Dynamite) do gClickMult. Guardian's Bane is built in; the Dragonling doesn't get it.
+    gDrillFrac = 0.10, gClickMult = 2.0, -- 2.5 in the design; 2.0 after tools/sim.js (Guardians fell too fast)
+    endlessGrowth = 1e5, endlessRegen = 0.02, -- endless HP per block x1e5 per Guardian (guardian rework, tools/sim.js)
     -- Talents
     respecMaxDepth = 24,
     loreReq = 30, loreBonus = 0.05,
@@ -64,19 +73,28 @@ local T = {
     firePower = 0.25, impact = 0.02, igniteFrac = 0.35, igniteTime = 4,
     blastWave = 0.15, arcanePower = 0.12, masterElements = 0.60,
     pyroEvery = 10, pyroMult = 5, pyroBlocks = 3,
-    -- Gadgets (see the gadget rows in UPGRADES)
-    dynBase = 0.03, dynPerLvl = 0.0075,  -- proc chance per click
-    dynMult = 6,                         -- blast = click damage * (dynMult + floor(l/5))
-    bootsPerLvl = 0.06,                  -- bonus part of the travel mult x(1 + 0.06*l)
-    sieveGem = 0.004, sieveRare = 0.004, -- per level
-    grenadeDmg = 0.08, grenadeFrom = 5, grenadeEvery = 10, grenadePause = 1.5,
-    sheepBase = 30, sheepSeconds = 8, sheepPerLvl = 0.10, sheepWalk = 1.2,
-    dragonBase = 0.20, dragonPerLvl = 0.04, dragonRate = 1.0,
-    seaforiumPerLvl = 0.02,
-    mineArmBase = 40, mineArmPerLvl = 1.5, -- seconds to arm one mine = 40 - 1.5*l
-    mineCapBase = 2,                       -- stock cap = 2 + floor(l/3)
+    -- Gadgets (see the gadget rows in UPGRADES). Permanent, bought with Gyrochronatoms (gyros):
+    -- an account currency from Guardians, never reset. Ore can't buy them (any ore price is
+    -- free 10-20 depths later), so they're a workshop built up over many expeditions.
+    gyroFirst = { 4, 6, 8, 10, 12, 14, 16, 18 }, -- first kill ever of Guardian n
+    gyroFirstEndless = 20,               -- first kill of an endless Guardian
+    gyroTribute = 1,                     -- every Tribute, any run length
+    gyroRagnaros = 50,                   -- not used yet: for a future Ragnaros boss (depth 400 idea)
+    gyroItem = 4389,                     -- Gyrochronatom, for its icon
+    -- Each gadget's power per level was doubled when they went permanent (half the levels),
+    -- so at max each is about what the old max was.
+    dynBase = 0.03, dynPerLvl = 0.015,   -- proc chance per click
+    dynMult = 6,                         -- blast = click damage * (dynMult + floor(2l/5))
+    bootsPerLvl = 0.12,                  -- bonus part of the travel mult x(1 + 0.12*l)
+    sieveGem = 0.008, sieveRare = 0.008, -- per level
+    grenadeDmg = 0.12, grenadeFrom = 3, grenadeEvery = 10, grenadePause = 1.5,
+    sheepBase = 30, sheepStep = 1.5, sheepSeconds = 8, sheepPerLvl = 0.15, sheepWalk = 1.2, -- every 30 - 1.5*l s
+    dragonBase = 0.20, dragonPerLvl = 0.08, dragonRate = 0.6, -- cut with the rebalance so it isn't the idle meta
+    seaforiumPerLvl = 0.04,
+    mineArmBase = 40, mineArmPerLvl = 2.25, -- seconds to arm one mine = 40 - 2.25*l
+    mineCapBase = 2,                       -- stock cap = 2 + floor(l/2)
     mineOozeOre = 0.05,                    -- Ooze popped by a mine: ore x(1 + 0.05*l)
-    mineGuardPct = 0.01, mineGuardCap = 0.15, -- per mine vs a Guardian: 1% max HP x(1 + 0.1*l), total cap 15%
+    mineGuardPct = 0.01, mineGuardPerLvl = 0.15, mineGuardCap = 0.15, -- per mine vs a Guardian: 1% max HP x(1 + 0.15*l), total cap 15%
 }
 
 -- Classes: one is active at a time (db.class); only its talents work. Talents.lua fills
@@ -228,11 +246,14 @@ end
 -- hpBlocks = its HP in normal blocks at that depth. regen = fraction of max HP healed per second
 -- at 0 HP (it heals T.gHealFloor of that at full HP); you win if your damage beats the full rate.
 -- sprite = media\<sprite>.tga, a 2-frame idle sheet.
--- hpBlocks from Hogger on were retuned for summoning with tools/sim.js ("node tools/sim.js tune",
--- then smoothed with the HP= option) so a new Guardian falls about every second run. They're much
--- bigger than before because mining no longer stops at a wall: you meet each one well past its
--- depth. (Core Hound and Firelord have fewer blocks than the Taskmaster, but their blocks are
--- 10x and 100x bigger.) The sim keeps a copy of this table: keep them in sync.
+-- hpBlocks from Hogger on were retuned for the guardian rework (beaten for good, timed encounters,
+-- HP kept for the run, no tiring) with tools/sim.js ("node tools/sim.js tune") so a new Guardian
+-- falls about every second run. They went UP, not down: encounters are short now, so you keep
+-- mining (and getting stronger) between tries instead of standing at the wall. (Each Guardian's
+-- blocks are also ~11x bigger than the last one's.) With permanent gadgets (bought with
+-- Gyrochronatoms, built up over many runs) the first kills of Hogger..Firelord were lowered again
+-- (sim, same pace): gadgets are weaker at a Guardian's first kill than the old per-run max.
+-- The sim keeps a copy of this table: keep them in sync.
 local GUARDIANS = {
     { name = "Timber Wolf",                 where = "Elwynn Forest",   sprite = "g_wolf",
       hpBlocks = 8,       regen = 0.00, color = { 0.62, 0.58, 0.52 },
@@ -241,22 +262,22 @@ local GUARDIANS = {
       hpBlocks = 40,      regen = 0.01, color = { 0.70, 0.50, 0.30 },
       tip = "You no take candle!" },
     { name = "Hogger",                      where = "Elwynn Forest",   sprite = "g_hogger",
-      hpBlocks = 78000,   regen = 0.02, color = { 0.65, 0.35, 0.20 },
+      hpBlocks = 3.0e6,   regen = 0.02, color = { 0.65, 0.35, 0.20 },
       tip = "The Riverpaw chieftain has claimed the iron seam." },
     { name = "Stonesplinter Skullthumper",  short = "Skullthumper", where = "Loch Modan",      sprite = "g_trogg",
-      hpBlocks = 600000,  regen = 0.02, color = { 0.55, 0.60, 0.70 },
+      hpBlocks = 2.0e8,   regen = 0.02, color = { 0.55, 0.60, 0.70 },
       tip = "Troggs boil up from below wherever dwarves dig too deep." },
     { name = "Greater Rock Elemental",      short = "Rock Elemental", where = "Badlands",        sprite = "g_rockele",
-      hpBlocks = 6.0e6,   regen = 0.02, color = { 0.60, 0.52, 0.42 },
+      hpBlocks = 1.0e10,  regen = 0.02, color = { 0.60, 0.52, 0.42 },
       tip = "The thorium seam has a will of its own." },
     { name = "Dark Iron Taskmaster",        short = "Taskmaster", where = "Searing Gorge",   sprite = "g_taskmaster",
-      hpBlocks = 1.4e8,   regen = 0.02, color = { 0.45, 0.40, 0.42 },
+      hpBlocks = 1.5e11,  regen = 0.02, color = { 0.45, 0.40, 0.42 },
       tip = "Thaurissan's overseers don't share their thorium." },
     { name = "Core Hound",                  where = "Molten Core",     sprite = "g_corehound",
-      hpBlocks = 8.4e7,   regen = 0.02, color = { 0.80, 0.30, 0.15 },
+      hpBlocks = 1.0e12,  regen = 0.02, color = { 0.80, 0.30, 0.15 },
       tip = "Two heads, one appetite. Dark Iron runs hot down here." },
     { name = "Firelord",                    where = "Molten Core",     sprite = "g_firelord",
-      hpBlocks = 5.5e7,   regen = 0.02, color = { 1.00, 0.55, 0.15 },
+      hpBlocks = 7.0e12,  regen = 0.02, color = { 1.00, 0.55, 0.15 },
       tip = "Living flame guards the Elementium." },
 }
 -- Past the last Guardian these cycle. hpBlocks = last hpBlocks * T.endlessGrowth^(n - #GUARDIANS),
@@ -322,8 +343,8 @@ local function tr(key)
     if c and c ~= db.class then return 0 end
     return db.talents[key] or 0
 end
--- Gadget level this run (0 until bought).
-local function gl(key) return db.lv[key] or 0 end
+-- Gadget level (permanent, db.gadgets; 0 until bought).
+local function gl(key) return db.gadgets[key] or 0 end
 
 local function blockHP(d) return T.hpBase * T.hpGrowth ^ (d - 1) end
 
@@ -351,8 +372,9 @@ local function levelMult()   return 1 + T.levelBonus * (levelFor(db.xp) - 1) end
 local function loreMult()    return 1 + T.loreBonus * tr("lore") end
 local function trophyMult()  return 1 + 0.05 * tr("trophyRoom") * slainCount() end
 local function satchelMult() return tr("satchel") > 0 and (1 + T.satchelBonus * gemsFoundCount()) or 1 end
--- Slayer's Momentum: every Guardian slain this run adds 10% damage and ore (multiplying).
-local function momentumMult() return (1 + T.momentum) ^ #db.runSlain end
+-- Slayer's Momentum: every Guardian slain or paying Tribute this run adds 10% damage and ore
+-- (multiplying), up to momentumCap stacks.
+local function momentumMult() return (1 + T.momentum) ^ min(#db.runSlain, T.momentumCap) end
 
 local function critChance(l)
     l = l or db.lv.crit
@@ -364,7 +386,7 @@ local function critMultiplier() return T.critMult + 0.75 * tr("shatter") end
 -- Rhythm stacks are live (not part of the shown click damage).
 local function clickDamage(l)
     l = l or db.lv.pick
-    return (1 + l) * (2 + 0.15 * tr("masterSmith")) ^ floor(l / 10)
+    return (1 + l) * 0.5 * (2 + 0.15 * tr("masterSmith")) ^ floor(l / 10)
         * shardMult() * levelMult() * (1 + 0.20 * tr("heavySwing")) * loreMult() * trophyMult()
         * (1 + T.arcanePower * tr("arcanePower")) * momentumMult()
 end
@@ -372,7 +394,7 @@ end
 -- Auto-Hammer crits are averaged in (no rolls), so offline drilling gets them too.
 local function drillDPS(l)
     l = l or db.lv.drill
-    local dps = l * 0.5 * (2 + 0.08 * tr("arcaniteGears")) ^ floor(l / 10)
+    local dps = l * 1.5 * (2 + 0.08 * tr("arcaniteGears")) ^ floor(l / 10)
         * shardMult() * levelMult() * (1 + 0.20 * tr("overclock") + 0.25 * tr("overdrive"))
         * loreMult() * trophyMult() * (1 + T.arcanePower * tr("arcanePower")) * momentumMult()
     if tr("foreman") > 0 then dps = dps * (1 + T.foremanBonus) end
@@ -513,11 +535,11 @@ function G.dynChance(l)
     if l <= 0 then return 0 end
     return T.dynBase + T.dynPerLvl * l + T.impact * tr("impact")
 end
-function G.dynMult(l) return T.dynMult + floor((l or gl("dynamite")) / 5) end
+function G.dynMult(l) return T.dynMult + floor(2 * (l or gl("dynamite")) / 5) end
 function G.grenadeMult(l) return 1 + T.grenadeDmg * (l or gl("grenade")) end
 -- Seconds between Explosive Sheep (Blast Wave brings them sooner).
 function G.sheepEvery(l)
-    return (T.sheepBase - (l or gl("sheep"))) * (1 - T.blastWave * tr("blastWave"))
+    return (T.sheepBase - T.sheepStep * (l or gl("sheep"))) * (1 - T.blastWave * tr("blastWave"))
 end
 function G.sheepPower(l) return T.sheepSeconds * (1 + T.sheepPerLvl * (l or gl("sheep"))) end -- in drill-seconds
 function G.dragonFrac(l)
@@ -528,26 +550,28 @@ function G.seaforiumChance(l) return T.seaforiumPerLvl * (l or gl("seaforium")) 
 function G.mineArmTime(l) return T.mineArmBase - T.mineArmPerLvl * (l or gl("landmine")) end
 function G.mineCap(l)
     l = l or gl("landmine")
-    return l > 0 and (T.mineCapBase + floor(l / 3)) or 0
+    return l > 0 and (T.mineCapBase + floor(l / 2)) or 0
 end
 -- Fraction of a Guardian's max HP that n mines take off at once.
 function G.mineGuardFrac(n, l)
-    return min(T.mineGuardCap, n * T.mineGuardPct * (1 + 0.1 * (l or gl("landmine"))))
+    return min(T.mineGuardCap, n * T.mineGuardPct * (1 + T.mineGuardPerLvl * (l or gl("landmine"))))
 end
 
 function G.pct1(x) return ("%.1f%%"):format(x * 100) end
 function G.pct0(x) return ("%d%%"):format(floor(x * 100 + 0.5)) end
 
 -- Gadgets (gadget = true) live on the second tab. unlock = { guardian = N }: the first kill of
--- Guardian N teaches its schematic for good (kept through Resurface). names = { from level, name, item ID,
+-- Guardian N teaches its schematic for good (kept through Resurface). Their levels are kept for
+-- good too (db.gadgets): level L costs gyro * L Gyrochronatoms, and the cap grows by perKill
+-- with each Guardian slain from N on (levelCap). names = { from level, name, item ID,
 -- fallback icon }: the name and icon change as the gadget levels. Icons come from the item when
 -- the client knows it. Listed in the order a typical run unlocks them.
 local UPGRADES = {
-    { key = "pick", name = "Pick", material = "Pick", icon = "Interface\\Icons\\Trade_Mining", base = 10, growth = 1.12,
-      tip = "Increases damage per click. Every 10 levels it's reforged from a better metal and its damage doubles.",
+    { key = "pick", name = "Pick", material = "Pick", icon = "Interface\\Icons\\Trade_Mining", base = 15, growth = 1.13,
+      tip = ("Increases damage per click: a boost on top of the drill, and what beats Guardians (your clicks hit them x%.3g). Every 10 levels it's reforged from a better metal and its damage doubles."):format(T.gClickMult),
       info = function(l) return ("Click: %s -> %s"):format(fmt(clickDamage(l)), fmt(clickDamage(l + 1))) end },
-    { key = "drill", name = "Drill", material = "Drill", icon = "Interface\\Icons\\Trade_Engineering", base = 25, growth = 1.14,
-      tip = "Mines automatically, even while the window is closed. Every 10 levels it's rebuilt from a better metal and its speed doubles.",
+    { key = "drill", name = "Drill", material = "Drill", icon = "Interface\\Icons\\Trade_Engineering", base = 12, growth = 1.12,
+      tip = ("Your main digger: mines automatically, even while the window is closed. Guardians resist it (%d%% damage) - they need your pick. Every 10 levels it's rebuilt from a better metal and its speed doubles."):format(floor(T.gDrillFrac * 100 + 0.5)),
       info = function(l) return ("Drill: %s/s -> %s/s"):format(fmt(drillDPS(l)), fmt(drillDPS(l + 1))) end },
     { key = "crit", name = "Lucky Strikes", icon = "Interface\\Icons\\Ability_BackStab", base = 100, growth = 1.6, max = 25,
       tip = "Chance for a click to deal a critical hit (triple damage, more with Lethality).",
@@ -556,26 +580,30 @@ local UPGRADES = {
       tip = "Increases ore from every block.",
       info = function(l) return ("Ore: x%.2f -> x%.2f"):format(fortuneMult(l), fortuneMult(l + 1)) end },
 
-    { key = "dynamite", gadget = true, unlock = { guardian = 1 }, base = 60, growth = 1.45, max = 20,
-      names = { { 1, "Rough Dynamite", 4358, "INV_Misc_Bomb_09" }, { 5, "Coarse Dynamite", 4365, "INV_Misc_Bomb_08" },
-                { 10, "Heavy Dynamite", 4378, "INV_Misc_Bomb_06" }, { 15, "Solid Dynamite", 10507, "INV_Misc_Bomb_05" },
-                { 20, "Dense Dynamite", 18641, "INV_Misc_Bomb_04" } },
+    { key = "dynamite", gadget = true, unlock = { guardian = 1 }, gyro = 1, perKill = 2, max = 10,
+      names = { { 1, "Rough Dynamite", 4358, "INV_Misc_Bomb_09" }, { 3, "Coarse Dynamite", 4365, "INV_Misc_Bomb_08" },
+                { 5, "Heavy Dynamite", 4378, "INV_Misc_Bomb_06" }, { 8, "Solid Dynamite", 10507, "INV_Misc_Bomb_05" },
+                { 10, "Dense Dynamite", 18641, "INV_Misc_Bomb_04" } },
       tip = "Each click has a chance to throw a stick of dynamite: the click hits for many times its damage, and the blast can break one more block. Guardians take the whole blast.",
       info = function(l) return ("%s x%d -> %s x%d"):format(G.pct1(G.dynChance(l)), G.dynMult(l), G.pct1(G.dynChance(l + 1)), G.dynMult(l + 1)) end },
-    { key = "grenade", gadget = true, unlock = { guardian = 2 }, base = 300, growth = 1.50, max = 15,
-      names = { { 1, "Iron Grenade", 4390, "INV_Misc_Bomb_07" }, { 10, "Thorium Grenade", 15993, "INV_Misc_Bomb_08" } },
+    { key = "grenade", gadget = true, unlock = { guardian = 2 }, gyro = 1, perKill = 2, max = 10,
+      names = { { 1, "Iron Grenade", 4390, "INV_Misc_Bomb_07" }, { 5, "Thorium Grenade", 15993, "INV_Misc_Bomb_08" } },
       tip = ("More damage to Guardians. From level %d a grenade lands every %d s during a Guardian fight and stops its healing for %.1f s.")
           :format(T.grenadeFrom, T.grenadeEvery, T.grenadePause),
       info = function(l) return ("Guardians +%s -> +%s"):format(G.pct0(G.grenadeMult(l) - 1), G.pct0(G.grenadeMult(l + 1) - 1)) end },
-    { key = "sieve", name = "Gem Sieve", gadget = true, unlock = { guardian = 3 }, base = 400, growth = 1.70, max = 10,
+    { key = "lantern", name = "Miner's Lantern", gadget = true, unlock = { guardian = 3 }, gyro = 1, perKill = 1, max = 10,
+      icon = "Interface\\Icons\\INV_Misc_Lantern_01", iconFallback = "Interface\\Icons\\Spell_Fire_Fire",
+      tip = ("A steady light for a long fight: every Guardian encounter lasts %d s longer."):format(T.lanternTime),
+      info = function(l) return ("Encounters +%d s -> +%d s"):format(T.lanternTime * l, T.lanternTime * (l + 1)) end },
+    { key = "sieve", name = "Gem Sieve", gadget = true, unlock = { guardian = 3 }, gyro = 2, perKill = 1, max = 5,
       icon = "Interface\\Icons\\INV_Misc_Gem_Ruby_01",
       tip = "More Gem Pockets and rare veins.",
       info = function(l) return ("Gem/rare +%s -> +%s"):format(G.pct1(T.sieveGem * l), G.pct1(T.sieveGem * (l + 1))) end },
-    { key = "boots", gadget = true, unlock = { guardian = 4 }, base = 800, growth = 1.60, max = 10,
+    { key = "boots", gadget = true, unlock = { guardian = 4 }, gyro = 2, perKill = 1, max = 5,
       names = { { 1, "Goblin Rocket Boots", 7189, "INV_Gizmo_RocketBoot_01" } },
       tip = "The bonus part of every travel speed gets bigger. Standing still is unaffected.",
       info = function(l) return ("Travel bonus +%s -> +%s"):format(G.pct0(T.bootsPerLvl * l), G.pct0(T.bootsPerLvl * (l + 1))) end },
-    { key = "sheep", gadget = true, unlock = { guardian = 5 }, base = 1500, growth = 1.50, max = 15,
+    { key = "sheep", gadget = true, unlock = { guardian = 5 }, gyro = 2, perKill = 2, max = 10,
       names = { { 1, "Explosive Sheep", 4384, "Spell_Nature_Polymorph" } },
       tip = ("Every so often a sheep trots in and explodes for %d seconds of drilling (more with each level). Works offline too, on average.")
           :format(T.sheepSeconds),
@@ -583,7 +611,7 @@ local UPGRADES = {
           if l == 0 then return ("Every %d s, %d drill-s"):format(floor(G.sheepEvery(1) + 0.5), floor(G.sheepPower(1) + 0.5)) end
           return ("%ds x%.1f -> %ds x%.1f"):format(floor(G.sheepEvery(l) + 0.5), G.sheepPower(l), floor(G.sheepEvery(l + 1) + 0.5), G.sheepPower(l + 1))
       end },
-    { key = "landmine", gadget = true, unlock = { guardian = 6 }, base = 12000, growth = 1.50, max = 15,
+    { key = "landmine", gadget = true, unlock = { guardian = 6 }, gyro = 2, perKill = 2, max = 10,
       names = { { 1, "Goblin Land Mine", 4395, "INV_Misc_Bomb_03" } },
       tip = ("Mines arm over time, even while you're away. An Ooze Covered vein is blown open by a stocked mine (with extra ore). When you summon a Guardian, every stocked mine goes off at the start of the fight (max %d%% of its HP).")
           :format(floor(T.mineGuardCap * 100 + 0.5)),
@@ -593,11 +621,11 @@ local UPGRADES = {
           if db.mines >= cap then return ("Mines %d/%d - full"):format(db.mines, cap) end
           return ("Mines %d/%d - next in %d s"):format(db.mines, cap, floor(G.mineArmTime(l) - db.mineTimer + 0.99))
       end },
-    { key = "dragonling", gadget = true, unlock = { guardian = 7 }, base = 150000, growth = 1.40, max = 20,
+    { key = "dragonling", gadget = true, unlock = { guardian = 7 }, gyro = 3, perKill = 2, max = 10,
       names = { { 1, "Mechanical Dragonling", 4396, "INV_Misc_Head_Dragon_Bronze" } },
       tip = "A little bronze dragon hits the rock for you once a second, for part of a click. It can crit and throw dynamite.",
       info = function(l) return ("%s of a click -> %s"):format(G.pct0(G.dragonFrac(l)), G.pct0(G.dragonFrac(l + 1))) end },
-    { key = "seaforium", gadget = true, unlock = { guardian = 8 }, base = 1000000, growth = 1.80, max = 10,
+    { key = "seaforium", gadget = true, unlock = { guardian = 8 }, gyro = 3, perKill = 1, max = 5,
       names = { { 1, "Seaforium Charge", 4367, "INV_Misc_Bomb_07" } },
       tip = "When a block breaks, a chance to blow the next one open at once (full ore and XP). Never during a Guardian fight, never chains.",
       info = function(l) return ("Blow open %s -> %s"):format(G.pct0(G.seaforiumChance(l)), G.pct0(G.seaforiumChance(l + 1))) end },
@@ -611,10 +639,27 @@ local function costMult(u)
     local c = COST_TALENT[u.key]
     return c and (1 - c[2] * tr(c[1])) or 1
 end
-local function upgradeCost(u) return floor(u.base * u.growth ^ db.lv[u.key] * costMult(u)) end
-local function isMaxed(u) return u.max and db.lv[u.key] >= u.max end
+-- An upgrade's current level: tools per run (db.lv), gadgets for good (db.gadgets).
+function G.lvl(u) if u.gadget then return gl(u.key) end return db.lv[u.key] end
+-- Price of the next level: ore for tools, Gyrochronatoms for gadgets (gyro * L for level L).
+local function upgradeCost(u)
+    if u.gadget then return u.gyro * (gl(u.key) + 1) end
+    return floor(u.base * u.growth ^ db.lv[u.key] * costMult(u))
+end
+-- What the upgrade is paid with: db.ore or db.gyros.
+function G.wallet(u) if u.gadget then return db.gyros end return db.ore end
 -- A gadget whose schematic you haven't earned yet.
 local function isLocked(u) return u.unlock ~= nil and guardianKills(u.unlock.guardian) == 0 end
+-- Highest level an upgrade can reach right now. A gadget's cap grows by perKill with every
+-- Guardian slain from the one that teaches it on (0 while locked), up to its max.
+local function levelCap(u)
+    if u.gadget then
+        if isLocked(u) then return 0 end
+        return min(u.max, max(0, u.perKill * (slainCount() - u.unlock.guardian + 1)))
+    end
+    return u.max
+end
+local function isMaxed(u) local c = levelCap(u); return c and G.lvl(u) >= c end
 local function unlockText(u)
     local g = GUARDIANS[u.unlock.guardian]
     return ("Schematic from %s (first kill)"):format(g and g.name or ("Guardian " .. u.unlock.guardian))
@@ -637,7 +682,35 @@ local function upgradeIcon(u, level)
         local s = gadgetStage(u, level)
         return itemIcon(s[3], s[4])
     end
+    -- An icon this classic-era client may not have: checked once, then the fallback if missing.
+    if u.iconFallback and not u.iconChecked then
+        u.iconChecked = true
+        if GetFileIDFromPath and not usable(GetFileIDFromPath(u.icon)) then u.icon = u.iconFallback end
+    end
     return u.icon
+end
+-- The Gyrochronatom icon: the item's own icon, or a gear this client is known to have.
+function G.gyroIcon()
+    if not G.gyroTex then
+        local id = GetIconByID and GetIconByID(T.gyroItem)
+        if usable(id) and id then
+            G.gyroTex = id
+        else
+            -- Gear_08 is the design's pick; Gear_01 is a classic Engineering icon, the safe fallback.
+            local path = "Interface\\Icons\\INV_Misc_Gear_08"
+            if GetFileIDFromPath and not usable(GetFileIDFromPath(path)) then path = "Interface\\Icons\\INV_Misc_Gear_01" end
+            return path -- not cached: the item may not be loaded yet, so ask again next time
+        end
+    end
+    return G.gyroTex
+end
+-- "[gear] 14" for text.
+function G.gyroText(n) return ("|T%s:14:14|t %d"):format(G.gyroIcon(), floor(n + 0.5)) end
+-- The next Guardian you haven't slain (whose kill raises gadget caps).
+function G.nextFoeName()
+    local n = 1
+    while guardianKills(n) > 0 do n = n + 1 end
+    return n <= #GUARDIANS and GUARDIANS[n].name or "a new Guardian"
 end
 
 --------------------------------------------------------------------
@@ -683,12 +756,17 @@ end
 local function currentGuardian()
     if db.kind == "guardian" and db.guardian then return guardianInfo(db.guardian), db.guardian end
 end
--- Old Foes: Guardians you've already slain have less HP and don't heal.
-local function oldFoes(n) return tr("oldFoes") > 0 and guardianKills(n) > 0 end
-local function guardianHP(n)
-    local hp = blockHP(n * T.tierSize) * guardianInfo(n).hpBlocks
-    if oldFoes(n) then hp = hp * 0.40 end
-    return hp
+local function guardianHP(n) return blockHP(n * T.tierSize) * guardianInfo(n).hpBlocks end
+-- Seconds an encounter with Guardian n lasts (Miner's Lantern and Bestial Wrath add to it),
+-- and the Lantern's part of it.
+function G.lanternBonus() return T.lanternTime * gl("lantern") end
+function G.encounterTime(n)
+    return T.gTimeBase + T.gTimePer * min(n, #GUARDIANS) + G.lanternBonus() + T.oldFoesTime * tr("oldFoes")
+end
+-- Seconds left in the current encounter.
+function G.timeLeft()
+    if db.kind ~= "guardian" or not db.guardian then return 0 end
+    return max(0, G.encounterTime(db.guardian) - db.gFight.t)
 end
 -- The depth the fight counts as: a Guardian is always fought at its own depth 25n, whatever
 -- depth you summoned it at (its rubble and Cold Blood/Survey ore too).
@@ -696,17 +774,14 @@ local function fightDepth()
     if db.kind == "guardian" and db.guardian then return db.guardian * T.tierSize end
     return db.depth
 end
--- How tired the Guardian is: its healing is multiplied by this (1 at the start, halving every gTireHalf s).
-local function tiredMult()
-    return 0.5 ^ ((db.gFight and db.gFight.t or 0) / T.gTireHalf)
-end
--- Healing per second right now (nothing during a Thunder Clap or grenade pause).
+-- Healing per second right now (nothing during a Thunder Clap or grenade pause). Guardians
+-- don't tire: the encounter timer bounds the fight instead.
 local function guardianRegen()
-    local g, n = currentGuardian()
-    if not g or oldFoes(n) or slamPause > 0 or R.grenadePause > 0 then return 0 end
+    local g = currentGuardian()
+    if not g or slamPause > 0 or R.grenadePause > 0 then return 0 end
     local r = g.regen * db.maxHP * (1 - 0.20 * tr("sunder"))
     if deepWoundsT > 0 then r = r * (1 - 0.15 * tr("deepWounds")) end
-    return r * tiredMult()
+    return r
 end
 local function guardianDamageMult(fromDrill)
     local m = (1 + 0.25 * tr("huntersMark")) * G.grenadeMult()
@@ -848,16 +923,65 @@ local function addXP(x)
 end
 
 --------------------------------------------------------------------
--- Summoning. The next Guardian is #runSlain + 1; it can be summoned once the run has reached
--- its depth. The block in front of you waits in db.stash and comes back after the fight.
+-- Summoning. A Guardian is beaten for good (account-wide) once it has been slain; the next one
+-- is the lowest unbeaten n, summonable once the run has reached its depth. The block in front
+-- of you waits in db.stash and comes back after the encounter. Each encounter is timed; HP
+-- (db.gHP) and rubble taken (db.gRubble) are kept per Guardian until you Resurface.
 --------------------------------------------------------------------
-function G.nextGuardian() return #db.runSlain + 1 end
+function G.nextGuardian()
+    local n = 1
+    while guardianKills(n) > 0 do n = n + 1 end
+    return n
+end
 function G.summonDepth(n) return (n or G.nextGuardian()) * T.tierSize end
-function G.canSummon() return db.kind ~= "guardian" and db.runBest >= G.summonDepth() end
+-- Seconds until Guardian n can be summoned again after a timeout (0 = now).
+function G.regroupLeft(n)
+    local r = db.gRegroupUntil
+    if type(r) == "table" and r.n == (n or G.nextGuardian()) and type(r.t) == "number" then return max(0, r.t) end
+    return 0
+end
+function G.canSummon()
+    return db.kind ~= "guardian" and db.runBest >= G.summonDepth() and G.regroupLeft() <= 0
+end
+-- HP fraction Guardian n has been worn down to this run.
+function G.savedHP(n)
+    local v = db.gHP[n]
+    return type(v) == "number" and max(0, min(1, v)) or 1
+end
+-- Gyrochronatoms: banked at once (account-wide), counted in the lifetime total too.
+function G.addGyros(n)
+    db.gyros = db.gyros + n
+    db.gyrosEarned = db.gyrosEarned + n
+end
+-- Gyrochronatoms for the first kill ever of Guardian n.
+function G.firstGyros(n) return n > #GUARDIANS and T.gyroFirstEndless or (T.gyroFirst[n] or 0) end
 -- Talent points for the first kill ever of Guardian n.
 function G.firstPoints(n) return n > #GUARDIANS and T.tpFirstEndless or (T.tpFirst[n] or 0) end
--- Whether a repeat kill of Guardian n would bank a Trophy now.
+-- Whether a Tribute of Guardian n would bank a Trophy now.
 function G.trophyOK(n) return n >= T.trophyFrom and db.trophyPending < T.trophyCap end
+function G.inRunSlain(n)
+    for _, m in ipairs(db.runSlain) do if m == n then return true end end
+    return false
+end
+function G.tributeOre(n)
+    return T.tributeOre * killOre(n * T.tierSize) * (1 + T.oldFoesOre * tr("oldFoes"))
+end
+-- Guardian's Tribute: a beaten Guardian n bows out the first time this run you pass its depth.
+-- Half a kill's ore, full XP, +1 Momentum, and a Trophy under the usual rule. No fight.
+function G.tribute(n)
+    if guardianKills(n) == 0 or G.inRunSlain(n) then return end
+    local ore = G.tributeOre(n)
+    addXP(guardianXP(n * T.tierSize))
+    local trophy = false
+    if G.trophyOK(n) then
+        db.trophyPending = db.trophyPending + 1
+        trophy = true
+    end
+    tinsert(db.runSlain, n)
+    addOre(ore)
+    G.addGyros(T.gyroTribute)
+    if G.onTribute then G.onTribute(guardianInfo(n), ore, trophy, T.gyroTribute) end
+end
 
 -- Puts the stashed block back (or rolls a fresh one if there is none).
 function G.restoreStash()
@@ -875,9 +999,12 @@ function G.summon()
     if not G.canSummon() then return end
     local n = G.nextGuardian()
     db.stash = { kind = db.kind, hp = db.hp, maxHP = db.maxHP, gem = db.gem }
-    local hp = guardianHP(n)
-    db.kind, db.guardian, db.gem, db.maxHP, db.hp = "guardian", n, nil, hp, hp
+    local maxHP = guardianHP(n)
+    local frac = G.savedHP(n)
+    db.kind, db.guardian, db.gem, db.maxHP, db.hp = "guardian", n, nil, maxHP, frac * maxHP
     db.gFight = freshFight() -- mined = false: stocked Land Mines go off on the next tick
+    db.gFight.best, db.gFight.mark = frac, frac
+    db.gFight.rubble = min(T.gRubbleCap, tonumber(db.gRubble[n]) or 0) -- the cap is per Guardian per run
     db.summonSeen = n        -- stops the Summon button glowing
     R.grenadeAcc = 0
     resetWindow()
@@ -885,13 +1012,22 @@ function G.summon()
     return guardianInfo(n)
 end
 
--- The Guardian leaves; all fight progress is lost. No cooldown.
-function G.retreat()
-    if db.kind ~= "guardian" then return end
-    local g = guardianInfo(db.guardian)
+-- The encounter ends without a kill: its HP and rubble are kept for the run (no healing in
+-- between), and the block you were mining comes back. timedOut starts the regroup cooldown.
+-- Returns the Guardian and the HP fraction it kept.
+function G.endEncounter(timedOut)
+    if db.kind ~= "guardian" or not db.guardian then return end
+    local n = db.guardian
+    local g = guardianInfo(n)
+    local frac = max(0, min(1, db.hp / db.maxHP))
+    db.gHP[n] = frac
+    db.gRubble[n] = db.gFight.rubble
+    if timedOut then db.gRegroupUntil = { n = n, t = T.gRegroup } end
     G.restoreStash()
-    return g
+    return g, frac
 end
+-- Retreat: the Guardian leaves, keeping the HP you took off it. No cooldown.
+function G.retreat() return G.endEncounter(false) end
 
 -- oreMul: extra ore (a Land Mine on an Ooze vein). how: nil, "mine" or "seaforium" (for the scene).
 local function breakBlock(oreMul, how)
@@ -909,11 +1045,15 @@ local function breakBlock(oreMul, how)
         if kill.first then
             kill.points = G.firstPoints(n)
             db.tpPending = db.tpPending + kill.points
+            kill.gyros = G.firstGyros(n)
+            G.addGyros(kill.gyros)
         elseif G.trophyOK(n) then
             db.trophyPending = db.trophyPending + 1
             kill.trophy = true
         end
         db.runKills = db.runKills + 1
+        db.gHP[n], db.gRubble[n] = nil, nil
+        if type(db.gRegroupUntil) == "table" and db.gRegroupUntil.n == n then db.gRegroupUntil = nil end
         tinsert(db.runSlain, n)
         addOre(reward)
         G.restoreStash()
@@ -932,6 +1072,8 @@ local function breakBlock(oreMul, how)
     newBlock()
     if onBreak then onBreak(reward, kind, nil, how) end
     checkUnlocks(true)
+    -- Passing a beaten Guardian's depth: it pays its Tribute (once per run).
+    if d % T.tierSize == 0 then G.tribute(d / T.tierSize) end
     -- The next Guardian can be summoned now: say so once per Guardian per run.
     local n = G.nextGuardian()
     if db.runBest >= G.summonDepth(n) and (db.summonReady or 0) < n then
@@ -944,7 +1086,7 @@ local function breakBlock(oreMul, how)
     end
 end
 
--- Damage to a Guardian also scavenges some ore, up to gRubbleCap normal blocks per encounter.
+-- Damage to a Guardian also scavenges some ore, up to gRubbleCap normal blocks per Guardian per run.
 local function addRubble(dmg)
     local fight = db.gFight
     if fight.rubble >= T.gRubbleCap then return end
@@ -971,13 +1113,15 @@ end
 -- source: "click", "drill", "blast" (Dynamite, Sheep) or "burn" (Ignite).
 -- maxBreaks caps how many blocks one hit can break: blasts break the block plus one more
 -- (Pyroblast: three more), burns never carry over. A blast that kills a Guardian stops there.
-local function dealDamage(amount, source, maxBreaks)
+-- gMod scales the hit only against a Guardian (T.gClickMult for your clicks, T.gDrillFrac
+-- for the drill and Sheep); overkill that carries into the next block is unscaled again.
+local function dealDamage(amount, source, maxBreaks, gMod)
     maxBreaks = maxBreaks or 25
     local breaks = 0
     while amount > 0 and breaks < maxBreaks do
         local guardian = db.kind == "guardian"
         local mult = 1
-        if guardian then mult = guardianDamageMult(source == "drill")
+        if guardian then mult = guardianDamageMult(source == "drill") * (gMod or 1)
         elseif db.kind == "ooze" or db.kind == "rare" then
             if source == "drill" then mult = 1 + 0.40 * tr("reinforcedBit")
             elseif source == "blast" then mult = 1 + T.masterElements * tr("masterElements") end
@@ -1017,8 +1161,8 @@ local function blastPower(dmg)
 end
 -- Deals a blast (already through blastPower). already = damage of it that has landed (the
 -- click a stick of Dynamite rides on). Ignite turns part of the whole blast into a burn.
-local function dealBlast(dmg, pyro, already)
-    dealDamage(dmg - (already or 0), "blast", pyro and (1 + T.pyroBlocks) or 2)
+local function dealBlast(dmg, pyro, already, gMod)
+    dealDamage(dmg - (already or 0), "blast", pyro and (1 + T.pyroBlocks) or 2, gMod)
     if tr("ignite") > 0 then
         R.igniteLeft = R.igniteLeft + T.igniteFrac * tr("ignite") * dmg
         R.igniteT = T.igniteTime
@@ -1079,11 +1223,12 @@ local function mineClick(auto)
         end
     end
     local boom = random() < G.dynChance()
-    dealDamage(dmg, "click")
+    local gMod = not auto and T.gClickMult or nil
+    dealDamage(dmg, "click", nil, gMod)
     if boom then
         db.procs.dyn = db.procs.dyn + 1
         hit.boom, hit.boomCrit, hit.pyro = blastPower(dmg * G.dynMult())
-        dealBlast(hit.boom, hit.pyro, dmg)
+        dealBlast(hit.boom, hit.pyro, dmg, gMod)
     end
     hit.dmg, hit.crit = dmg, crit
     return hit
@@ -1142,7 +1287,7 @@ local function updateGadgets(dt)
                 if raw > 0 then
                     db.procs.sheep = db.procs.sheep + 1
                     local dmg, crit, pyro = blastPower(raw)
-                    dealBlast(dmg, pyro)
+                    dealBlast(dmg, pyro, nil, T.gDrillFrac)
                     fx("sheepBoom", dmg, crit, pyro)
                 end
             end
@@ -1188,9 +1333,15 @@ local function buy(u, buyMax, limit)
     repeat
         if isMaxed(u) or isLocked(u) then break end
         local c = upgradeCost(u)
-        if db.ore < c then break end
-        db.ore = db.ore - c
-        db.lv[u.key] = db.lv[u.key] + 1
+        if u.gadget then
+            if db.gyros < c then break end
+            db.gyros = db.gyros - c
+            db.gadgets[u.key] = gl(u.key) + 1
+        else
+            if db.ore < c then break end
+            db.ore = db.ore - c
+            db.lv[u.key] = db.lv[u.key] + 1
+        end
         bought = bought + 1
     until bought >= limit
     return bought
@@ -1204,23 +1355,26 @@ local function buyAmount() return BUY_AMOUNTS[db.buyAmt or 1] or 1 end
 -- xN buys exactly N (fewer only if the upgrade maxes out first); MAX buys all you can afford.
 local function buyPlan(u)
     local want = buyAmount()
-    local lvl, total, n = db.lv[u.key], 0, 0
+    local lvl, total, n = G.lvl(u), 0, 0
     local cap = want == 0 and 1000 or want
     local mult = costMult(u)
-    while n < cap and not (u.max and lvl >= u.max) do
-        local c = floor(u.base * u.growth ^ lvl * mult)
-        if want == 0 and total + c > db.ore then break end
+    local lcap = levelCap(u)
+    local wallet = G.wallet(u)
+    while n < cap and not (lcap and lvl >= lcap) do
+        local c = u.gadget and u.gyro * (lvl + 1) or floor(u.base * u.growth ^ lvl * mult)
+        if want == 0 and total + c > wallet then break end
         total, lvl, n = total + c, lvl + 1, n + 1
     end
     if n == 0 then return 1, upgradeCost(u), false end
-    return n, total, total <= db.ore and not isLocked(u)
+    return n, total, total <= wallet and not isLocked(u)
 end
 
--- Totemic Mastery (foreman): the cheapest upgrade you can afford right now, on either tab.
+-- Totemic Mastery (foreman): the cheapest tool you can afford right now. Gadgets are left to
+-- you: they cost Gyrochronatoms, a permanent choice.
 local function cheapestUpgrade()
     local best, bestCost
     for _, u in ipairs(UPGRADES) do
-        if not isMaxed(u) and not isLocked(u) then
+        if not u.gadget and not isMaxed(u) then
             local c = upgradeCost(u)
             if c <= db.ore and (not bestCost or c < bestCost) then best, bestCost = u, c end
         end
@@ -1244,6 +1398,22 @@ function G.tpGain()
 end
 local function canResurface() return db.runBest >= T.resurfaceDepth end
 local function canRespec() return db.depth <= T.respecMaxDepth end
+-- Gadget refund: free at the surface (this run hasn't gone past respecMaxDepth). Returns every
+-- Gyrochronatom spent; levels go back to 0 (the schematics stay).
+function G.canRefundGadgets() return db.runBest <= T.respecMaxDepth end
+function G.gyrosSpent()
+    local s = 0
+    for _, u in ipairs(GADGETS) do s = s + u.gyro * gl(u.key) * (gl(u.key) + 1) / 2 end
+    return s
+end
+function G.refundGadgets()
+    if not G.canRefundGadgets() then return 0 end
+    local s = G.gyrosSpent()
+    db.gyros = db.gyros + s
+    for _, u in ipairs(GADGETS) do db.gadgets[u.key] = 0 end
+    db.mines, db.mineTimer = 0, 0
+    return s
+end
 
 -- Returns the talent points and shards gained, or nil if you can't Resurface yet.
 local function resurface()
@@ -1258,8 +1428,9 @@ local function resurface()
     db.ore, db.depth, db.runBest, db.xp = 0, 1, 1, 0
     db.tpPending, db.trophyPending, db.runTime = 0, 0, 0
     db.summonReady, db.summonSeen = nil, nil
-    for k in pairs(db.lv) do db.lv[k] = 0 end
+    for k in pairs(db.lv) do db.lv[k] = 0 end -- tools only: gadgets (db.gadgets) are kept
     db.runZones, db.runSlain, db.runKills = {}, {}, 0
+    db.gHP, db.gRubble, db.gRegroupUntil = {}, {}, nil -- every Guardian back to full
     db.unlocked, db.mines, db.mineTimer = {}, 0, 0
     slamCharge, rhythmStacks, slamPause, deepWoundsT = 0, 0, 0, 0
     R.grenadePause, R.grenadeAcc, R.sheepAcc, R.sheepFuse, R.dragonAcc = 0, 0, 0, nil, 0
@@ -1273,7 +1444,7 @@ local function updateGuardian(dt)
     local fight = db.gFight
     local g, n = currentGuardian()
     if not g then return end
-    local heals = g.regen > 0 and not oldFoes(n) -- one that never heals can always be beaten
+    local heals = g.regen > 0 -- one that never heals can always be beaten
     local heal = guardianRegen()
     if heal > 0 then
         -- It heals faster the more hurt it is (gHealFloor of the rate at full HP, all of it at 0 HP),
@@ -1307,6 +1478,16 @@ local function updateGuardian(dt)
     if fight.stuck and not fight.warned and onGuardianStuck and onGuardianStuck() then
         fight.warned = true
     end
+    -- Time's up: it withdraws, keeping its HP for the next try this run.
+    if fight.t >= G.encounterTime(n) then
+        local wg, frac = G.endEncounter(true)
+        if wg and G.onWithdraw then G.onWithdraw(wg, frac, true) end
+    end
+end
+-- "You need about +N% damage" from the smoothed damage/heal ratio (nil if there's no reading).
+function G.neededPct(ratio)
+    if not ratio or ratio <= 0.05 then return nil end
+    return max(1, math.ceil((1 / ratio - 1) * 100))
 end
 
 --------------------------------------------------------------------
@@ -1370,6 +1551,9 @@ bar.bg:SetAllPoints()
 bar.bg:SetColorTexture(0, 0, 0, 0.5)
 bar.text = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 bar.text:SetPoint("CENTER")
+-- Encounter countdown, beside the HP bar (the line under it is the block name); red under 10 s.
+bar.timer = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+bar.timer:SetPoint("LEFT", bar, "RIGHT", 6, 0)
 
 local blockText = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 blockText:SetPoint("TOP", bar, "BOTTOM", 0, -5)
@@ -1381,33 +1565,39 @@ statText:SetWordWrap(false) -- one line; anything longer is cut with "..."
 
 -- Healing as the Guardian's tooltip shows it (ignores short Thunder Clap and grenade pauses).
 local function nominalRegen()
-    local g, n = currentGuardian()
-    if not g or oldFoes(n) then return 0 end
-    return g.regen * db.maxHP * (1 - 0.20 * tr("sunder")) * tiredMult()
+    local g = currentGuardian()
+    if not g then return 0 end
+    return g.regen * db.maxHP * (1 - 0.20 * tr("sunder"))
 end
--- What a kill of Guardian n pays in points: for tooltips. done = it was just slain this run.
 -- "Schematic: Dynamite" on a Guardian's tooltip, if its first kill teaches one you don't have.
 function G.schematicLine(n)
     if guardianKills(n) > 0 then return end
+    GameTooltip:AddLine(("First kill: +%d Gyrochronatoms"):format(G.firstGyros(n)), 0.85, 0.7, 0.35)
     for _, u in ipairs(GADGETS) do
         if u.unlock.guardian == n then
             GameTooltip:AddLine("Schematic: " .. upgradeName(u, 0) .. " (gadget, kept for good)", 1, 0.65, 0.2)
         end
     end
 end
+-- What beating Guardian n pays in points, for tooltips (you only ever fight unbeaten ones).
 function G.rewardLine(n)
-    if guardianKills(n) == 0 then
-        local p = G.firstPoints(n)
-        if p > 0 then return ("First kill: +%d talent point%s (banked)"):format(p, p > 1 and "s" or ""), 0.2, 1, 0.2 end
-        return "First kill: no points (a warm-up)", 0.7, 0.7, 0.7
+    local p = G.firstPoints(n)
+    if p > 0 then return ("First kill: +%d talent point%s (banked)"):format(p, p > 1 and "s" or ""), 0.2, 1, 0.2 end
+    return "First kill: no points (a warm-up)", 0.7, 0.7, 0.7
+end
+-- Encounter length and the run's wear on Guardian n, for tooltips.
+function G.encounterLines(n)
+    local lantern = G.lanternBonus()
+    GameTooltip:AddDoubleLine("Encounter", ("%d s%s"):format(G.encounterTime(n),
+        lantern > 0 and (" (Lantern +%d s)"):format(lantern) or ""), 1, 1, 1, 1, 0.82, 0)
+    local frac = G.savedHP(n)
+    if frac < 1 then
+        GameTooltip:AddLine(("Worn down to %d%% this run"):format(floor(frac * 100 + 0.5)), 1, 0.82, 0)
     end
-    if n < T.trophyFrom then return "Repeat kill: no points", 0.7, 0.7, 0.7 end
-    if G.trophyOK(n) then
-        local note = G.runShare() < 1
-            and (" - kept only after a %d min expedition"):format(floor(T.fullRun / 60 + 0.5)) or ""
-        return ("Repeat: +1 Trophy (%d of %d this run)%s"):format(db.trophyPending + 1, T.trophyCap, note), 1, 0.82, 0
-    end
-    return ("Repeat: no Trophy (%d of %d this run already)"):format(T.trophyCap, T.trophyCap), 0.7, 0.7, 0.7
+end
+function G.afterLine()
+    GameTooltip:AddLine("Once beaten, it stays beaten: from then on it pays a Tribute when you pass its depth (half its ore, its XP, +1 Momentum).",
+        0.6, 0.6, 0.6, true)
 end
 
 -- Hover the HP bar during a Guardian fight to see who it is and what it pays.
@@ -1424,24 +1614,25 @@ bar:SetScript("OnEnter", function(self)
     if heal > 0 then
         GameTooltip:AddDoubleLine("Heals (up to)", fmt(heal) .. "/s", 1, 1, 1, 1, 0.4, 0.4)
         GameTooltip:AddLine(("It heals faster the more hurt it is: %d%% of that at full HP."):format(floor(T.gHealFloor * 100 + 0.5)), 0.7, 0.7, 0.7, true)
-        GameTooltip:AddLine(("It tires as the fight goes on: its healing halves every %d minutes, even while you're away.")
-            :format(floor(T.gTireHalf / 60 + 0.5)), 0.7, 0.7, 0.7, true)
-        GameTooltip:AddDoubleLine("Tiredness", ("%d%% less healing"):format(floor((1 - tiredMult()) * 100 + 0.5)),
-            1, 1, 1, 0.4, 1, 0.4)
     else
         GameTooltip:AddDoubleLine("Heals", "never", 1, 1, 1, 0.4, 1, 0.4)
     end
     GameTooltip:AddDoubleLine("Best", ("%d%% left"):format(floor(db.gFight.best * 100 + 0.5)), 1, 1, 1, 1, 1, 1)
+    G.encounterLines(n)
+    GameTooltip:AddDoubleLine("Time left", G.clockText(G.timeLeft()), 1, 1, 1, 1, 1, 1)
     GameTooltip:AddDoubleLine("Reward", ("%s ore, %s XP"):format(fmt(killOre(fightDepth())), fmt(guardianXP(fightDepth()))),
         1, 1, 1, 1, 0.82, 0)
     GameTooltip:AddLine(G.rewardLine(n))
     G.schematicLine(n)
     GameTooltip:AddLine(("Slayer's Momentum +%d%% damage and ore until you Resurface"):format(floor(T.momentum * 100 + 0.5)),
         0.4, 0.8, 1, true)
-    if oldFoes(n) then GameTooltip:AddLine("Bestial Wrath: 60% less HP, no healing", 0.9, 0.35, 0.3) end
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("If your damage per second beats its healing, you win. Hitting it also turns up some ore (rubble). Retreat any time; the fight's progress is lost.",
+    GameTooltip:AddDoubleLine("Your clicks", ("x%.3g vs Guardians"):format(T.gClickMult), 1, 1, 1, 0.4, 1, 0.4)
+    GameTooltip:AddDoubleLine("Drill and Sheep", ("%d%% vs Guardians - click to fight!"):format(floor(T.gDrillFrac * 100 + 0.5)),
+        1, 1, 1, 1, 0.4, 0.4)
+    GameTooltip:AddLine("Out-damage its healing before time runs out. When time is up it withdraws, but keeps the HP you took off it until you Resurface (no healing in between). Retreat any time; the HP is kept too. Hitting it also turns up some ore (rubble).",
         0.6, 0.6, 0.6, true)
+    G.afterLine()
     GameTooltip:Show()
 end)
 bar:SetScript("OnLeave", GameTooltip_Hide)
@@ -1524,9 +1715,9 @@ local ROW_H = 40
 local TOOLS = {}
 for _, u in ipairs(UPGRADES) do if not u.gadget then TOOLS[#TOOLS + 1] = u end end
 
-local function makeTab(text, x)
+local function makeTab(text, x, w)
     local tab = CreateFrame("Button", nil, f)
-    tab:SetSize(100, 22)
+    tab:SetSize(w, 22)
     tab:SetPoint("TOPLEFT", x, -304)
     tab.bg = tab:CreateTexture(nil, "BACKGROUND")
     tab.bg:SetAllPoints()
@@ -1540,8 +1731,25 @@ local function makeTab(text, x)
     tab.text:SetText(text)
     return tab
 end
-LW.toolsTab = makeTab("Tools", 15)
-LW.gadgetsTab = makeTab("Gadgets", 117)
+LW.toolsTab = makeTab("Tools", 15, 80)
+LW.gadgetsTab = makeTab("Gadgets", 97, 122) -- wider: it shows the Gyrochronatoms you have
+
+-- Refund all gadgets (Gadgets tab only): free while this run is still at the surface.
+LW.refund = CreateFrame("Button", nil, f)
+LW.refund:SetSize(20, 20)
+LW.refund:SetPoint("TOPLEFT", 222, -305)
+LW.refund:SetNormalTexture("Interface\\Buttons\\UI-RefreshButton")
+LW.refund:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+LW.refund:SetMotionScriptsWhileDisabled(true)
+LW.refund:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine("Refund all gadgets")
+    GameTooltip:AddLine(("Every gadget back to level 0, and every Gyrochronatom you spent on them back (%s). Free, as often as you like, while this expedition is at depth %d or less.")
+        :format(G.gyroText(G.gyrosSpent()), T.respecMaxDepth), 1, 1, 1, true)
+    if not G.canRefundGadgets() then GameTooltip:AddLine("Only at the surface: Resurface first.", 1, 0.2, 0.2, true) end
+    GameTooltip:Show()
+end)
+LW.refund:SetScript("OnLeave", GameTooltip_Hide)
 
 -- The visible list: every tool, or every unlocked gadget plus the next locked one.
 shownUpgrades = function()
@@ -1624,12 +1832,13 @@ for i = 1, ROWS do
         local u = row.u
         if not u then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:AddLine(upgradeName(u, db.lv[u.key]))
+        local lv = G.lvl(u)
+        GameTooltip:AddLine(upgradeName(u, lv))
         GameTooltip:AddLine(u.tip, 1, 1, 1, true)
         if isLocked(u) then
             GameTooltip:AddLine(unlockText(u) .. ". Once learned, it's yours for good.", 1, 0.2, 0.2, true)
         else
-            if not isMaxed(u) then GameTooltip:AddLine("Next: " .. u.info(db.lv[u.key]), 0.2, 1, 0.2, true) end
+            if not isMaxed(u) then GameTooltip:AddLine("Next: " .. u.info(lv), 0.2, 1, 0.2, true) end
             if u.material then
                 local nextMat = MATERIALS[min(floor(db.lv[u.key] / 10) + 2, #MATERIALS)]
                 if nextMat ~= materialFor(db.lv[u.key]) then
@@ -1637,7 +1846,11 @@ for i = 1, ROWS do
                         (floor(db.lv[u.key] / 10) + 1) * 10), 0.4, 0.8, 1, true)
                 end
             end
-            if u.gadget then GameTooltip:AddLine("Gadgets reset when you Resurface, and unlock again on the way down.", 0.6, 0.6, 0.6, true) end
+            if u.gadget then
+                GameTooltip:AddLine(("Cap: %d (max %d) - each new Guardian slain adds %d level%s."):format(levelCap(u), u.max,
+                    u.perKill, u.perKill > 1 and "s" or ""), 1, 0.82, 0, true)
+                GameTooltip:AddLine("Kept for good. Bought with Gyrochronatoms from Guardians: first kills and Tributes (+1 each).", 0.6, 0.6, 0.6, true)
+            end
             GameTooltip:AddLine("Shift-click to buy as many as you can afford. Change the amount with the Buy button above.", 0.6, 0.6, 0.6, true)
         end
         GameTooltip:Show()
@@ -1710,7 +1923,7 @@ talentsBtn:SetScript("OnClick", function() if ns.ToggleTalents then ns.ToggleTal
 talentsBtn:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
     GameTooltip:AddLine("Talents")
-    GameTooltip:AddLine("Talent points come only from Guardians: first kills, and Trophies from repeat kills (4 Trophies = 1 point). They are banked and paid when you Resurface. Only your active class's talents work; switch class at the surface.", 1, 1, 1, true)
+    GameTooltip:AddLine("Talent points come only from Guardians: first kills, and Trophies from the Tributes of beaten Guardians (4 Trophies = 1 point). They are banked and paid when you Resurface. Only your active class's talents work; switch class at the surface.", 1, 1, 1, true)
     local c = CLASS_BY_KEY[db.class] or CLASSES[1]
     GameTooltip:AddDoubleLine("Active class", c.name, 1, 1, 1, rgb(classColor(c)))
     GameTooltip:AddDoubleLine("Unspent", tostring(db.tp), 1, 1, 1, 0.2, 1, 0.2)
@@ -1733,7 +1946,7 @@ resurfaceBtn:SetScript("OnEnter", function(self)
     else
         GameTooltip:AddLine(("Reach depth %d first."):format(T.resurfaceDepth), 1, 0.3, 0.3)
     end
-    GameTooltip:AddLine(("Reset your ore, depth, upgrades, level and Momentum. Your banked talent points and Trophies are paid, and the Guardians you slew become Core Shards (each +%d%% damage and ore; the deeper the Guardian, the more). Requires depth %d.")
+    GameTooltip:AddLine(("Reset your ore, depth, upgrades, level and Momentum. Your banked talent points and Trophies are paid, and the deepest Guardian you slew or passed becomes Core Shards (each +%d%% damage and ore; the deeper the Guardian, the more). Every Guardian's worn-down HP resets. Requires depth %d.")
         :format(floor(T.shardBonus * 100 + 0.5), T.resurfaceDepth), 1, 1, 1, true)
     GameTooltip:AddLine(" ")
     local share = G.runShare()
@@ -1777,7 +1990,7 @@ summonBtn:SetScript("OnEnter", function(self)
     local cg = currentGuardian()
     if cg then
         GameTooltip:AddLine("Retreat", 1, 0.3, 0.3)
-        GameTooltip:AddLine(("%s leaves and the vein you were mining comes back. All progress in this fight is lost (HP, tiring, mines). You can summon it again at once.")
+        GameTooltip:AddLine(("%s leaves and the vein you were mining comes back. It keeps the HP you took off it until you Resurface, and you can summon it again at once (stocked mines are used up).")
             :format(cg.name), 1, 1, 1, true)
         GameTooltip:Show()
         return
@@ -1787,22 +2000,26 @@ summonBtn:SetScript("OnEnter", function(self)
     GameTooltip:AddLine(g.label, rgb(g.color))
     GameTooltip:AddLine(g.where, 0.7, 0.7, 0.7)
     GameTooltip:AddLine(g.tip, 1, 1, 1, true)
-    if not G.canSummon() then
+    if db.runBest < G.summonDepth(n) then
         GameTooltip:AddLine(("Reach depth %d to summon it."):format(G.summonDepth(n)), 1, 0.3, 0.3)
+    elseif G.regroupLeft(n) > 0 then
+        GameTooltip:AddLine(("Regrouping: back in %d s."):format(math.ceil(G.regroupLeft(n))), 1, 0.3, 0.3)
     end
     GameTooltip:AddLine(" ")
     GameTooltip:AddDoubleLine("HP", fmt(guardianHP(n)), 1, 1, 1, 1, 1, 1)
-    if g.regen > 0 and not oldFoes(n) then
-        GameTooltip:AddLine(("Heals %.1f%%/s, tires over time"):format(g.regen * (1 - 0.20 * tr("sunder")) * 100), 1, 0.4, 0.4)
+    if g.regen > 0 then
+        GameTooltip:AddLine(("Heals %.1f%%/s"):format(g.regen * (1 - 0.20 * tr("sunder")) * 100), 1, 0.4, 0.4)
     else
         GameTooltip:AddLine("Doesn't heal", 0.4, 1, 0.4)
     end
+    G.encounterLines(n)
     GameTooltip:AddLine(G.rewardLine(n))
     G.schematicLine(n)
     GameTooltip:AddLine(("Slayer's Momentum +%d%%"):format(floor(T.momentum * 100 + 0.5)), 0.4, 0.8, 1)
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine(("Fought as at depth %d, whatever your depth. The block in front of you waits until the fight is over.")
+    GameTooltip:AddLine(("Fought as at depth %d, whatever your depth. The block in front of you waits until the encounter is over. Beaten Guardians are skipped.")
         :format(G.summonDepth(n)), 0.6, 0.6, 0.6, true)
+    G.afterLine()
     GameTooltip:Show()
 end)
 summonBtn:SetScript("OnLeave", GameTooltip_Hide)
@@ -1869,8 +2086,8 @@ rule3:SetPoint("TOPLEFT", P.nextPt, "BOTTOMLEFT", -2, -8)
 rule3:SetPoint("RIGHT", panel, "RIGHT", -14, 0)
 P.keep = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 P.keep:SetPoint("TOPLEFT", rule3, "BOTTOMLEFT", 2, -8)
-P.keep:SetText("|cff40ff40Keep:|r talents, shards, trophies, gems")
-pBelow("GameFontHighlightSmall", P.keep, 4):SetText("|cffff6060Reset:|r ore, depth, upgrades, gadgets, level")
+P.keep:SetText("|cff40ff40Keep:|r talents, shards, trophies, gems, gadgets")
+pBelow("GameFontHighlightSmall", P.keep, 4):SetText("|cffff6060Reset:|r ore, depth, upgrades, level")
 -- Long slain lists collapse to a count; hover the line for the names.
 P.slainHover = CreateFrame("Frame", nil, panel)
 P.slainHover:SetAllPoints(P.slain)
@@ -1878,7 +2095,7 @@ P.slainHover:EnableMouse(true)
 P.slainHover:SetScript("OnEnter", function(self)
     if not db or #db.runSlain == 0 then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:AddLine("Slain this run")
+    GameTooltip:AddLine("Slain or paid Tribute this run")
     for _, n in ipairs(db.runSlain) do GameTooltip:AddLine(guardianInfo(n).label, 1, 1, 1) end
     GameTooltip:Show()
 end)
@@ -1943,17 +2160,20 @@ local function refreshPanel()
     local names = {}
     for _, n in ipairs(db.runSlain) do names[#names + 1] = guardianInfo(n).label end
     if #names == 0 then
-        P.slain:SetText("Slain this run:  |cff999999none|r")
+        P.slain:SetText("Guardians this run:  |cff999999none|r")
     elseif #names <= 2 then
-        P.slain:SetText("Slain this run:  " .. table.concat(names, ", "))
+        P.slain:SetText("Guardians this run:  " .. table.concat(names, ", "))
     else
-        P.slain:SetText(("Slain this run:  %d  |cff999999(hover for names)|r"):format(#names))
+        P.slain:SetText(("Guardians this run:  %d  |cff999999(hover for names)|r"):format(#names))
     end
     local g = currentGuardian()
     if g then
         P.stop:SetText(("Fighting:  |cffff5050%s|r  (best: %d%% HP left)"):format(g.label, floor(db.gFight.best * 100 + 0.5)))
     else
-        P.stop:SetText(("Stopped at:  depth %d  -  Momentum x%.2f"):format(db.depth, momentumMult()))
+        local wall = G.nextGuardian()
+        local worn = G.savedHP(wall) < 1
+            and ("\n%s - best this run: %d%% HP left"):format(guardianInfo(wall).label, floor(G.savedHP(wall) * 100 + 0.5)) or ""
+        P.stop:SetText(("Stopped at:  depth %d  -  Momentum x%.2f%s"):format(db.depth, momentumMult(), worn))
     end
     if share < 1 then
         local lost = db.trophyPending > 0 and ("\n|cff777777+%d Trophies (needs a %d min expedition)|r")
@@ -2017,9 +2237,10 @@ local function refreshStats(mult, why)
     local dps, hps = fightRates()
     local bestLeft = floor(fight.best * 100 + 0.5)
     if fight.stuck then
-        -- capped below 100%: a fight this slow counts as stuck even if the ratio edges over
-        statText:SetText(("|cffff5050Out-heals you (%d%%)|r, tiring (-%d%% heal). Keep at it, or Retreat")
-            :format(min(99, floor(fight.ratio * 100 + 0.5)), floor((1 - tiredMult()) * 100 + 0.5)))
+        -- Stalled at its stall point: say how much more damage would get it moving again.
+        local need = G.neededPct(fight.ratio)
+        statText:SetText(need and ("|cffff5050Stalled: you need about +%d%% damage|r   Best: %d%% left"):format(need, bestLeft)
+            or ("|cffff5050Stalled: it heals as fast as you hit|r   Best: %d%% left"):format(bestLeft))
     elseif nominalRegen() <= 0 then
         statText:SetText(("|cff40ff40You %s/s|r   No healing   Best: %d%% left"):format(fmt(dps), bestLeft))
     else
@@ -2060,7 +2281,7 @@ end
 local function gadgetsWaiting()
     if gadgetNews then return true end
     for _, u in ipairs(GADGETS) do
-        if not isLocked(u) and not isMaxed(u) and upgradeCost(u) <= db.ore then return true end
+        if not isLocked(u) and not isMaxed(u) and upgradeCost(u) <= db.gyros then return true end
     end
     return false
 end
@@ -2076,8 +2297,11 @@ local function refreshRows()
     styleTab(LW.toolsTab, tab == 1)
     styleTab(LW.gadgetsTab, tab == 2)
     local waiting = tab == 1 and gadgetsWaiting()
-    LW.gadgetsTab.text:SetText(waiting and "Gadgets |cff40ff40(!)|r" or "Gadgets")
+    LW.gadgetsTab.text:SetText("Gadgets  " .. G.gyroText(db.gyros) .. (waiting and " |cff40ff40(!)|r" or ""))
     setGlow(LW.gadgetsTab, waiting)
+    LW.refund:SetShown(tab == 2)
+    LW.refund:SetEnabled(G.canRefundGadgets() and G.gyrosSpent() > 0)
+    LW.refund:GetNormalTexture():SetDesaturated(not LW.refund:IsEnabled())
 
     local list = shownUpgrades()
     scrollOff = max(0, min(max(0, #list - ROWS), scrollOff))
@@ -2093,7 +2317,7 @@ local function refreshRows()
         row:SetShown(u ~= nil)
         if u then
             row:SetWidth(scrolls and 280 or 300)
-            local lvl = db.lv[u.key]
+            local lvl = G.lvl(u)
             local locked = isLocked(u)
             row.icon:SetTexture(upgradeIcon(u, lvl))
             row.icon:SetDesaturated(locked)
@@ -2104,16 +2328,25 @@ local function refreshRows()
                 row.btn:SetText("Locked")
                 row.btn:Disable()
             else
-                row.name:SetText(("%s |cff999999Lv %d|r"):format(upgradeName(u, lvl), lvl))
+                if u.gadget then
+                    row.name:SetText(("%s |cff999999Lv %d/%d (max %d)|r"):format(upgradeName(u, lvl), lvl, levelCap(u), u.max))
+                else
+                    row.name:SetText(("%s |cff999999Lv %d|r"):format(upgradeName(u, lvl), lvl))
+                end
+                -- price text: ore, or "[gear] 4" for gadgets
+                local function price(c) return u.gadget and G.gyroText(c) or fmt(c) end
                 if isMaxed(u) then
-                    -- the Land Mine row keeps showing its stock when maxed
-                    row.info:SetText(u.key == "landmine" and u.info(lvl) or "Maxed")
-                    row.btn:SetText("MAX")
+                    -- At the cap but under max: the next level waits for a new Guardian (cost greyed).
+                    -- The Land Mine row keeps showing its stock.
+                    local capped = u.max and lvl < u.max
+                    row.info:SetText(u.key == "landmine" and u.info(lvl)
+                        or capped and ("|cffff6060Slay %s to raise|r"):format(G.nextFoeName()) or "Maxed")
+                    row.btn:SetText(capped and price(upgradeCost(u)) or "MAX")
                     row.btn:Disable()
                 else
                     row.info:SetText(u.info(lvl))
                     local n, c, ok = buyPlan(u)
-                    local text = buyAmount() == 1 and fmt(c) or ("x%d %s"):format(n, fmt(c))
+                    local text = buyAmount() == 1 and price(c) or ("x%d %s"):format(n, price(c))
                     -- One rule: lit when you can afford what it says, greyed out when you can't.
                     row.btn:SetText(text)
                     row.btn:SetEnabled(ok)
@@ -2140,7 +2373,14 @@ local function refreshButtons()
         summonBtn:Enable()
         setGlow(summonBtn, false)
     else
-        summonBtn:SetText(("|T%s:14:14|t Summon"):format(SKULL))
+        -- Names the wall: the lowest unbeaten Guardian (the skull says "summon"; details in the tooltip).
+        local wall = guardianInfo(G.nextGuardian())
+        local regroup = G.regroupLeft()
+        if regroup > 0 and db.runBest >= G.summonDepth() then
+            summonBtn:SetText(("Regrouping %ds"):format(math.ceil(regroup)))
+        else
+            summonBtn:SetText(("|T%s:14:14|t %s"):format(SKULL, wall.short or wall.name))
+        end
         summonBtn:SetEnabled(G.canSummon())
         setGlow(summonBtn, G.canSummon() and (db.summonSeen or 0) < G.nextGuardian())
     end
@@ -2156,8 +2396,12 @@ refresh = function()
     local g = currentGuardian()
     if g then
         bar.text:SetText(("%s / %s  (+%.2g%%/s)"):format(fmt(db.hp), fmt(db.maxHP), nominalRegen() / db.maxHP * 100))
+        local left = G.timeLeft()
+        bar.timer:SetText(G.clockText(math.ceil(left)))
+        if left < 10 then bar.timer:SetTextColor(1, 0.25, 0.25) else bar.timer:SetTextColor(1, 1, 1) end
     else
         bar.text:SetText(fmt(db.hp) .. " / " .. fmt(db.maxHP))
+        bar.timer:SetText("")
     end
     local mult, why = travelMult()
     refreshScene(mult)
@@ -2226,7 +2470,7 @@ end
 local function announceUpgrade(u, before)
     if not f:IsShown() then return end
     if u.names then
-        local now = upgradeName(u, db.lv[u.key])
+        local now = upgradeName(u, G.lvl(u))
         if before > 0 and now ~= upgradeName(u, before) then scene:Banner(now .. "!", 1, 0.65, 0.2) end
         return
     end
@@ -2242,7 +2486,7 @@ for _, row in ipairs(rows) do
     row.btn:SetScript("OnClick", function()
         local u = row.u
         if not u or isLocked(u) then return end
-        local before = db.lv[u.key]
+        local before = G.lvl(u)
         local limit
         if not IsShiftKeyDown() then
             local n, _, ok = buyPlan(u)
@@ -2294,6 +2538,17 @@ end)
 
 local function say(msg) print("|cff33ff99Stonedeep|r: " .. msg) end
 
+-- Refund all gadgets (the button on the Gadgets tab).
+LW.refund:SetScript("OnClick", function(self)
+    local back = G.refundGadgets()
+    if back > 0 then
+        sound("IG_MAINMENU_OPTION_CHECKBOX_OFF")
+        say(("gadgets refunded: %s Gyrochronatom%s back to spend."):format(G.gyroText(back), back == 1 and "" or "s"))
+    end
+    refresh()
+    if GameTooltip:IsOwned(self) then self:GetScript("OnEnter")(self) end
+end)
+
 -- Summon and Retreat (also /dig summon, /dig retreat). Return true if something happened.
 function G.doSummon()
     local g = G.summon()
@@ -2308,32 +2563,30 @@ function G.doSummon()
     refresh()
     return true
 end
-function G.doRetreat()
-    local g = G.retreat()
-    if not g then return false end
+-- An encounter ended without a kill (Retreat, or the timer ran out): show it and say what's kept.
+G.onWithdraw = function(g, frac, timedOut)
+    local left = floor(frac * 100 + 0.5)
+    local msg = timedOut and ("%s withdraws - %d%% HP left. It will be waiting."):format(g.name, left)
+        or ("%s withdraws - %d%% HP left, kept until you Resurface."):format(g.name, left)
     sound("IG_QUEST_LIST_CLOSE", "IG_MAINMENU_OPTION_CHECKBOX_OFF")
     if f:IsShown() then
-        scene:Break() -- placeholder until the artist's retreat effect exists
+        scene:Break() -- placeholder until the artist's withdraw effect exists
         shownSerial = blockSerial
         scene:SetLook(sceneLook())
-        scene:Banner(g.name .. " withdraws.", 0.7, 0.7, 0.7)
+        scene:Banner(msg, 0.8, 0.8, 0.8)
+    elseif timedOut then
+        say(msg)
     end
     refresh()
+end
+function G.doRetreat()
+    local g, frac = G.retreat()
+    if not g then return false end
+    G.onWithdraw(g, frac, false)
     return true
 end
-StaticPopupDialogs["STONEDEEP_RETREAT"] = {
-    text = "Retreat from %s? It's below half HP, and all progress in this fight is lost.",
-    button1 = YES, button2 = NO,
-    OnAccept = function() G.doRetreat() end,
-    timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
-}
--- Asks first when the Guardian is below half HP.
-function G.askRetreat()
-    local g = currentGuardian()
-    if not g then return false end
-    if db.hp / db.maxHP < 0.5 then StaticPopup_Show("STONEDEEP_RETREAT", g.name); return true end
-    return G.doRetreat()
-end
+-- Nothing is lost by retreating any more (the HP is kept), so there's no confirmation.
+function G.askRetreat() return G.doRetreat() end
 summonBtn:SetScript("OnClick", function(self)
     if currentGuardian() then G.askRetreat() else G.doSummon() end
     if GameTooltip:IsOwned(self) then self:GetScript("OnEnter")(self) end
@@ -2364,6 +2617,10 @@ onBreak = function(reward, kind, kill, how)
         end
         killText = ("%s slain!%s Momentum x%.2f"):format(g.name, gain, momentumMult())
         if kill.first or kill.trophy then say(killText) end
+        if kill.gyros and kill.gyros > 0 then
+            say(("+%d Gyrochronatoms (first kill: %s) - spend them on the Gadgets tab."):format(kill.gyros, g.name))
+            popText(("+%d Gyrochronatoms"):format(kill.gyros), 0.85, 0.7, 0.35)
+        end
     end
     if f:IsShown() then
         scene:Break()                -- burst in the old block's colors...
@@ -2402,9 +2659,24 @@ onGuardianStuck = function()
     if not f:IsShown() then return false end
     local g = currentGuardian()
     if not g then return false end
-    scene:Banner(("%s out-heals you (%d%%). He tires over time - keep at it, or Retreat.")
-        :format(g.name, min(99, floor(db.gFight.ratio * 100 + 0.5))), 1, 0.35, 0.3)
+    local need = G.neededPct(db.gFight.ratio)
+    scene:Banner(need and ("Stalled: it heals as fast as you hit. You need about +%d%% damage."):format(need)
+        or "Stalled: it heals as fast as you hit.", 1, 0.35, 0.3)
     return true
+end
+
+-- A beaten Guardian bows out as you pass its depth.
+G.onTribute = function(g, ore, trophy, gyros)
+    local text = ("%s pays Tribute: +%s ore, Momentum x%.2f%s"):format(g.name, fmt(ore), momentumMult(),
+        trophy and " +1 Trophy" or "")
+    if f:IsShown() then
+        scene:Celebrate({ 1, 0.82, 0.2 }) -- placeholder until the artist's Tribute moment exists
+        scene:Banner(text, 1, 0.82, 0.2)
+        popText("+" .. fmt(ore), 1, 0.82, 0.2)
+        if gyros and gyros > 0 then popText(("+%d Gyrochronatom%s (Tribute)"):format(gyros, gyros == 1 and "" or "s"), 0.85, 0.7, 0.35) end
+    elseif trophy then
+        say(text)
+    end
 end
 
 onRubbleCapped = function()
@@ -2457,15 +2729,21 @@ ticker:SetScript("OnUpdate", function(_, dt)
     if deepWoundsT > 0 then deepWoundsT = deepWoundsT - dt end
     if rhythmStacks > 0 and clock - lastClick > T.rhythmWindow then rhythmStacks = 0 end
     local dps = drillDPS()
-    if dps > 0 then dealDamage(dps * travelMult() * dt, "drill") end
+    if dps > 0 then dealDamage(dps * travelMult() * dt, "drill", nil, T.gDrillFrac) end
     updateGadgets(dt)
     if db.kind == "guardian" then updateGuardian(dt) end
+    -- Regroup cooldown after a timeout
+    local rg = db.gRegroupUntil
+    if type(rg) == "table" then
+        rg.t = (tonumber(rg.t) or 0) - dt
+        if rg.t <= 0 then db.gRegroupUntil = nil end
+    end
     saveAcc = saveAcc + dt
     if saveAcc > 30 then saveAcc = 0; db.lastSeen = time() end
 end)
 end -- game loop
 
--- Totemic Mastery (foreman): buys the cheapest affordable upgrade, tool or gadget, every few seconds.
+-- Totemic Mastery (foreman): buys the cheapest affordable tool every few seconds (never gadgets).
 C_Timer.NewTicker(T.foremanEvery, function()
     if not db or not db.foreman or tr("foreman") <= 0 then return end
     local u = cheapestUpgrade()
@@ -2583,6 +2861,10 @@ mm:SetScript("OnEnter", function(self)
         GameTooltip:AddDoubleLine("Ore", fmt(db.ore), 1, 1, 1, 1, 0.82, 0)
         GameTooltip:AddDoubleLine("Depth", tostring(db.depth), 1, 1, 1, 1, 1, 1)
         if db.tp > 0 then GameTooltip:AddDoubleLine("Talent points", tostring(db.tp), 1, 1, 1, 0.2, 1, 0.2) end
+        if db.gyrosEarned > 0 then
+            GameTooltip:AddDoubleLine("Gyrochronatoms", ("%s  (%d earned)"):format(G.gyroText(db.gyros), db.gyrosEarned),
+                1, 1, 1, 0.85, 0.7, 0.35)
+        end
     end
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("Click to open or close.", 0.6, 0.6, 0.6)
@@ -2619,7 +2901,11 @@ SlashCmdList["STONEDEEP"] = function(msg)
             if currentGuardian() then say("you're already fighting a Guardian.")
             else
                 local n = G.nextGuardian()
-                say(("%s can be summoned from depth %d (this run)."):format(guardianInfo(n).label, G.summonDepth(n)))
+                if db.runBest >= G.summonDepth(n) and G.regroupLeft(n) > 0 then
+                    say(("%s is regrouping: back in %d s."):format(guardianInfo(n).label, math.ceil(G.regroupLeft(n))))
+                else
+                    say(("%s can be summoned from depth %d (this run)."):format(guardianInfo(n).label, G.summonDepth(n)))
+                end
             end
         end
     elseif msg == "retreat" then
@@ -2627,7 +2913,7 @@ SlashCmdList["STONEDEEP"] = function(msg)
     elseif msg == "wipe" then
         StaticPopup_Show("STONEDEEP_WIPE")
     elseif msg == "help" then
-        say("/dig - toggle window, /dig talents - talent window, /dig summon - summon the next Guardian, /dig retreat - leave a Guardian fight, /dig auto - auto-open on flight paths, /dig combat - hide in combat, /dig minimap - show/hide minimap button, /dig wipe - erase all progress")
+        say("/dig - toggle window, /dig talents - talent window, /dig summon - summon the lowest unbeaten Guardian, /dig retreat - leave a Guardian fight (its lost HP is kept this run), /dig auto - auto-open on flight paths, /dig combat - hide in combat, /dig minimap - show/hide minimap button, /dig wipe - erase all progress")
     else
         Stonedeep_Toggle()
     end
@@ -2645,9 +2931,11 @@ SV.DEFAULTS = {
     xp = 0, bestLevel = 1, tp = 0, tpTotal = 0, runKills = 0, foreman = true,
     mines = 0, mineTimer = 0, uTab = 1, freeRespec = false,
     tpPending = 0, trophyPending = 0, trophies = 0, runTime = 0,
+    gyros = 0, gyrosEarned = 0,
 }
 -- Saved tables every save needs (created empty, never shared between saves).
-SV.TABLE_FIELDS = { "talents", "guardians", "gemsFound", "runZones", "runSlain", "unlocked", "procs", "schematics" }
+SV.TABLE_FIELDS = { "talents", "guardians", "gemsFound", "runZones", "runSlain", "unlocked", "procs", "schematics",
+    "gHP", "gRubble", "gadgets" }
 SV.PROC_FIELDS = { "dyn", "sheep", "crit", "blast" }
 
 -- Saves from before classes: every rank stays where it is (keys didn't change). The active
@@ -2677,6 +2965,55 @@ StaticPopupDialogs["STONEDEEP_CLASSES"] = {
     button1 = OKAY,
     timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
 }
+
+-- Guardian rework (beaten for good, timed encounters). Runs on every load; the one-time part
+-- is behind db.guardianVersion. Never touches kills, Trophies or other progress.
+function SV.migrateGuardians()
+    if db.gRegroupUntil ~= nil and type(db.gRegroupUntil) ~= "table" then db.gRegroupUntil = nil end
+    local old = not db.guardianVersion
+    if old then
+        db.guardianVersion = 1
+        if slainCount() > 0 then db.guardianNotice = true end
+        db.summonReady, db.summonSeen = nil, nil -- recomputed from the new nextGuardian()
+    end
+    if db.kind ~= "guardian" or not db.guardian then return end
+    local n = db.guardian
+    if guardianKills(n) > 0 then
+        -- An old repeat-kill fight: it withdraws at once and pays its Tribute.
+        G.restoreStash()
+        G.tribute(n)
+        return
+    end
+    -- Keep the fight at the same HP fraction if Guardian HP was retuned since it was saved.
+    local maxHP = guardianHP(n)
+    if type(db.hp) ~= "number" or type(db.maxHP) ~= "number" or db.maxHP <= 0 then db.hp, db.maxHP = maxHP, maxHP end
+    db.hp, db.maxHP = max(0, min(1, db.hp / db.maxHP)) * maxHP, maxHP
+    if old then db.gFight.t = 0 end -- a fight from before timers starts its timer fresh
+end
+
+-- Permanent gadgets. Saves from before: the per-run gadget levels in db.lv are dropped (ore is
+-- per run anyway, so nothing to refund), and the account gets the Gyrochronatoms its Guardians
+-- would have paid: first kills, plus ~3 Tributes per past Resurface (all capped at what every
+-- gadget at max costs). Levels start at 0 so the player builds them; a one-time notice says so.
+-- Kills, talents, shards and everything else are untouched. New saves just get the version.
+function SV.migrateGadgets()
+    for _, u in ipairs(GADGETS) do
+        db.lv[u.key] = nil -- only tools live in db.lv now (every load: harmless)
+        if type(db.gadgets[u.key]) ~= "number" then db.gadgets[u.key] = 0 end
+    end
+    if db.gadgetVersion then return end
+    db.gadgetVersion = 1
+    local g, all = 0, 0
+    for _, u in ipairs(GADGETS) do all = all + u.gyro * u.max * (u.max + 1) / 2 end
+    for n, rec in pairs(db.guardians) do
+        if type(n) == "number" and type(rec) == "table" and (rec.kills or 0) > 0 then g = g + G.firstGyros(n) end
+    end
+    g = min(all, g + 3 * (db.resurfaces or 0))
+    if g > 0 then
+        db.gyros, db.gyrosEarned = db.gyros + g, db.gyrosEarned + g
+        db.gadgetNotice = g
+    end
+end
 
 -- Land Mines keep arming while you're away, up to the stock cap.
 function SV.armMinesOffline(away)
@@ -2724,25 +3061,48 @@ function SV.offlineProgress()
     -- The expedition clock counts offline time at offline efficiency.
     db.runTime = db.runTime + away * offlineEff()
     SV.armMinesOffline(away)
-    local g = currentGuardian()
-    -- The Guardian keeps tiring while you're away (at offline efficiency), drills or not.
-    if g and db.gFight then db.gFight.t = db.gFight.t + away * offlineEff() end
+    -- The regroup cooldown runs out in real time.
+    if type(db.gRegroupUntil) == "table" then
+        db.gRegroupUntil.t = (tonumber(db.gRegroupUntil.t) or 0) - away
+        if db.gRegroupUntil.t <= 0 then db.gRegroupUntil = nil end
+    end
     local dps = drillDPS() + SV.offlineGadgetDPS()
-    if away <= 60 or dps <= 0 then return end
-    if g then
+    local eff = away * offlineEff() -- effective seconds
+    local g = currentGuardian()
+    if g and db.gFight then
+        -- The encounter clock runs at offline efficiency. Drills only scavenge rubble from a
+        -- Guardian while it's there; if its time runs out, it withdraws first and the drills
+        -- mine normally for the rest.
+        local left = G.timeLeft()
+        local fightEff = min(eff, left)
+        db.gFight.t = db.gFight.t + fightEff
         local before = db.ore
-        addRubble(dps * away * offlineEff())
+        if dps > 0 then addRubble(dps * fightEff) end
         rubblePending = 0
         local earned = db.ore - before
-        if earned > 0 then
-            say(("you're still fighting %s - it tired while you were away, and your drills scavenged |cffffd100%s|r ore of rubble.")
-                :format(g.label, fmt(earned)))
-        else
-            say(("you're still fighting %s - it tired while you were away. /dig to fight on, or /dig retreat."):format(g.label))
+        if eff < left then
+            if away > 60 and earned > 0 then
+                say(("you're still fighting %s (%s left) - your drills scavenged |cffffd100%s|r ore of rubble.")
+                    :format(g.label, G.clockText(G.timeLeft()), fmt(earned)))
+            elseif away > 60 then
+                say(("you're still fighting %s (%s left). /dig to fight on, or /dig retreat."):format(g.label, G.clockText(G.timeLeft())))
+            end
+            return
         end
-        return
+        local wg, frac = G.endEncounter(true)
+        -- The cooldown ran while you were away too.
+        if type(db.gRegroupUntil) == "table" then
+            db.gRegroupUntil.t = db.gRegroupUntil.t - (eff - fightEff) / offlineEff()
+            if db.gRegroupUntil.t <= 0 then db.gRegroupUntil = nil end
+        end
+        if wg then
+            say(("%s withdrew while you were away - %d%% HP left. It will be waiting."):format(wg.label, floor(frac * 100 + 0.5)))
+        end
+        eff = eff - fightEff
+        away = eff / offlineEff()
     end
-    local blocks = dps * away * offlineEff() / db.maxHP
+    if away <= 60 or dps <= 0 then return end
+    local blocks = dps * eff / db.maxHP
     local earned = blocks * blockReward(db.depth, "normal")
     addOre(earned)
     local journal = tr("travelJournal")
@@ -2804,7 +3164,14 @@ events:SetScript("OnEvent", function(_, event, arg1)
         if type(db.gFight) ~= "table" then db.gFight = freshFight() end
         for k, v in pairs(freshFight()) do if db.gFight[k] == nil then db.gFight[k] = v end end
         db.lv = db.lv or {}
-        for _, u in ipairs(UPGRADES) do db.lv[u.key] = db.lv[u.key] or 0 end
+        for _, u in ipairs(UPGRADES) do if not u.gadget then db.lv[u.key] = db.lv[u.key] or 0 end end
+        SV.migrateGadgets()
+        -- Idle rebalance: old saves keep their levels (the pick got weaker, the drill stronger);
+        -- tell them once on login why. New saves just get the flag.
+        if not db.rebalanceVersion then
+            if db.totalOre > 0 then db.rebalanceNotice = true end
+            db.rebalanceVersion = 1
+        end
         -- Gadgets this run has already earned (saves from before gadgets, mid-run).
         checkUnlocks(false)
         -- New save, or a block from an older version: roll a fresh block at the same depth.
@@ -2813,6 +3180,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
         end
         -- A stash only belongs to a Guardian fight.
         if db.stash ~= nil and (db.kind ~= "guardian" or type(db.stash) ~= "table") then db.stash = nil end
+        SV.migrateGuardians()
         db.minimap = db.minimap or {}
         db.minimap.angle = db.minimap.angle or 220
         updateMinimapButton()
@@ -2824,6 +3192,20 @@ events:SetScript("OnEvent", function(_, event, arg1)
     elseif event == "PLAYER_LOGIN" then
         SV.offlineProgress()
         db.lastSeen = time()
+        if db.rebalanceNotice then
+            db.rebalanceNotice = nil
+            say(("the drill has been re-geared: it now does the heavy lifting, even while you travel. Guardians resist it (%d%% damage) and take x%.3g from your clicks - they still need your pick. Your levels are kept.")
+                :format(floor(T.gDrillFrac * 100 + 0.5), T.gClickMult))
+        end
+        if db.guardianNotice then
+            db.guardianNotice = nil
+            say("Guardians have changed: once beaten, a Guardian stays beaten for good. Passing its depth pays a Tribute (half its ore, its XP, +1 Momentum). Summon now calls the lowest unbeaten one, every encounter is timed, and Guardians no longer tire - but the HP you take off one is kept until you Resurface. Your kills, Trophies and talents are kept.")
+        end
+        if db.gadgetNotice then
+            say(("Gadgets are now permanent - you have %d Gyrochronatoms to spend on the Gadgets tab. Guardians pay more: first kills, and +1 for every Tribute.")
+                :format(tonumber(db.gadgetNotice) or db.gyros))
+            db.gadgetNotice = nil
+        end
         if db.classNotice then
             db.classNotice = nil
             StaticPopup_Show("STONEDEEP_CLASSES", (CLASS_BY_KEY[db.class] or CLASSES[1]).name)

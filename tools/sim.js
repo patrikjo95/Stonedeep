@@ -8,9 +8,10 @@
 // The simulated player: clicks at a steady rate (one click per step), always has the drill
 // running, never travels (so no travel bonus), buys the upgrade with the best damage-or-ore
 // gain per ore (and saves up for it), spends talent points as soon as they're paid using the
-// PRIORITY list, turns the Foreman off (it buys better itself), summons Guardians in order with
-// the policy in playRun (PUSH= depths past each Guardian's depth), and Resurfaces after a full
-// expedition once a new Guardian has died or two tries have failed.
+// PRIORITY list, turns the Foreman off (it buys better itself), summons the lowest unbeaten
+// Guardian with the policy in playRun (PUSH= depths past its depth; timed encounters, HP kept
+// for the run, Tributes from beaten ones), and Resurfaces after a full expedition once a new
+// Guardian has died or two tries took nothing off it.
 //   node tools/sim.js tune    retunes Guardian HP to the design's pace (see the tuner below)
 
 "use strict";
@@ -20,27 +21,31 @@ const T = {
   hpBase: 8, hpGrowth: 1.10, oreBase: 1, oreGrowth: 1.12, tierSize: 25,
   oozeEvery: 10, oozeHP: 5, oozeOre: 10, rareChance: 0.08, rareHP: 1.5, rareOre: 6,
   gemChance: 0.03, gemOre: 15, critMult: 3, shardBonus: 0.10, resurfaceDepth: 50,
-  offlineEff: 0.5, fullRun: 1200, shardDepth: 1,
+  offlineEff: 0.5, fullRun: 2100, shardDepth: 1,
   xpBase: 10, xpDepthScale: 25, xpOoze: 3, xpRare: 2, xpGem: 3, xpGuardian: 10,
   levelBonus: 0.02, lvlBase: 20, lvlStep: 25,
-  tpFirst: [0, 0, 1, 1, 1, 1, 2, 2], tpFirstEndless: 1, trophyFrom: 3, trophyCap: 3, trophyPerTP: 4, momentum: 0.10,
+  tpFirst: [0, 0, 1, 1, 1, 1, 2, 2], tpFirstEndless: 1, trophyFrom: 3, trophyCap: 3, trophyPerTP: 4, momentum: 0.10, momentumCap: 15,
   gRubble: 0.10, gRubbleCap: 5, gOreBlocks: 30, gDpsWindow: 5, gStuckTime: 45, gLosingTime: 15,
-  endlessGrowth: 20, endlessRegen: 0.02,
-  loreReq: 30, loreBonus: 0.05, slamEvery: 20, slamMult: 15, slamPause: 0.75, gHealFloor: 0.8, gTireHalf: 300,
+  gDrillFrac: 0.10, gClickMult: 2.0, // vs Guardians: drill and Sheep do 10%, your own clicks (and their Dynamite) x2
+  endlessGrowth: 1e5, endlessRegen: 0.02,
+  loreReq: 30, loreBonus: 0.05, slamEvery: 20, slamMult: 15, slamPause: 0.75, gHealFloor: 0.8,
+  gTimeBase: 60, gTimePer: 5, gRegroup: 20, lanternTime: 10, tributeOre: 0.5, oldFoesOre: 0.30, oldFoesTime: 15,
   rhythmWindow: 1.0, rhythmMax: 10, executeAt: 0.25, deepWoundsTime: 3,
   foremanBonus: 0.30, satchelBonus: 0.05,
   // class talents
   tierStep: 3, sweepingCarry: 0.25, recklessEvery: 60, recklessTime: 5, coldBloodEvery: 8, coldBloodMult: 3,
   firePower: 0.25, impact: 0.02, igniteFrac: 0.35, igniteTime: 4, blastWave: 0.15, arcanePower: 0.12,
   masterElements: 0.60, pyroEvery: 10, pyroMult: 5, pyroBlocks: 3,
-  // sim-only: the summon policy (see playRun)
-  gPatience: 1200, gPush: 10, gRetryPush: 5,
+  // sim-only: the summon policy (see playRun); lanternFrac: buy a Lantern level when it costs at most this share of the next pick level
+  gPush: 10, gRetryPush: 5, gMinChip: 0.01, gMaxFails: 2, gGiveUp: 2700,
   // gadgets
-  dynBase: 0.03, dynPerLvl: 0.0075, dynMult: 6, bootsPerLvl: 0.06, sieveGem: 0.004, sieveRare: 0.004,
-  grenadeDmg: 0.08, grenadeFrom: 5, grenadeEvery: 10, grenadePause: 1.5,
-  sheepBase: 30, sheepSeconds: 8, sheepPerLvl: 0.10, sheepWalk: 1.2,
-  dragonBase: 0.20, dragonPerLvl: 0.04, dragonRate: 1.0, seaforiumPerLvl: 0.02,
-  mineArmBase: 40, mineArmPerLvl: 1.5, mineCapBase: 2, mineOozeOre: 0.05, mineGuardPct: 0.01, mineGuardCap: 0.15,
+  // gadgets: permanent, bought with Gyrochronatoms (gyros)
+  gyroFirst: [4, 6, 8, 10, 12, 14, 16, 18], gyroFirstEndless: 20, gyroTribute: 1, gyroRagnaros: 50,
+  dynBase: 0.03, dynPerLvl: 0.015, dynMult: 6, bootsPerLvl: 0.12, sieveGem: 0.008, sieveRare: 0.008,
+  grenadeDmg: 0.12, grenadeFrom: 3, grenadeEvery: 10, grenadePause: 1.5,
+  sheepBase: 30, sheepStep: 1.5, sheepSeconds: 8, sheepPerLvl: 0.15, sheepWalk: 1.2,
+  dragonBase: 0.20, dragonPerLvl: 0.08, dragonRate: 0.6, seaforiumPerLvl: 0.04,
+  mineArmBase: 40, mineArmPerLvl: 2.25, mineCapBase: 2, mineOozeOre: 0.05, mineGuardPct: 0.01, mineGuardPerLvl: 0.15, mineGuardCap: 0.15,
 };
 // Experiments: T_x=value overrides a constant, e.g.  T_grenadeDmg=0.05 node tools/sim.js
 for (const [k, v] of Object.entries(process.env)) if (k.startsWith("T_")) T[k.slice(2)] = Number(v);
@@ -48,28 +53,30 @@ if (process.env.PUSH) T.gPush = Number(process.env.PUSH); // PUSH=20: summon 20 
 const GUARDIANS = [
   { name: "Timber Wolf",                hpBlocks: 8,     regen: 0.00 },
   { name: "Kobold Tunneler",            hpBlocks: 40,    regen: 0.01 },
-  { name: "Hogger",                     hpBlocks: 78000,   regen: 0.02 },
-  { name: "Stonesplinter Skullthumper", hpBlocks: 600000,  regen: 0.02 },
-  { name: "Greater Rock Elemental",     hpBlocks: 6.0e6,   regen: 0.02 },
-  { name: "Dark Iron Taskmaster",       hpBlocks: 1.4e8,   regen: 0.02 },
-  { name: "Core Hound",                 hpBlocks: 8.4e7,   regen: 0.02 },
-  { name: "Firelord",                   hpBlocks: 5.5e7,   regen: 0.02 },
+  { name: "Hogger",                     hpBlocks: 3.0e6,   regen: 0.02 },
+  { name: "Stonesplinter Skullthumper", hpBlocks: 2.0e8,   regen: 0.02 },
+  { name: "Greater Rock Elemental",     hpBlocks: 1.0e10,  regen: 0.02 },
+  { name: "Dark Iron Taskmaster",       hpBlocks: 1.5e11,  regen: 0.02 },
+  { name: "Core Hound",                 hpBlocks: 1.0e12,  regen: 0.02 },
+  { name: "Firelord",                   hpBlocks: 7.0e12,  regen: 0.02 },
 ];
 const ENDLESS_NAMES = ["Molten Giant", "Lava Surger", "Ancient Core Hound", "Lava Annihilator"];
 const UPGRADES = [
-  { key: "pick", base: 10, growth: 1.12 },
-  { key: "drill", base: 25, growth: 1.14 },
+  { key: "pick", base: 15, growth: 1.13 },
+  { key: "drill", base: 12, growth: 1.12 },
   { key: "crit", base: 100, growth: 1.6, max: 25 },
   { key: "fortune", base: 50, growth: 1.25 },
-  // gadgets: unlock = [depth] or [null, level]
-  { key: "dynamite",   base: 60,      growth: 1.45, max: 20, guardian: 1 },
-  { key: "grenade",    base: 300,     growth: 1.50, max: 15, guardian: 2 },
-  { key: "sieve",      base: 400,     growth: 1.70, max: 10, guardian: 3 },
-  { key: "boots",      base: 800,     growth: 1.60, max: 10, guardian: 4 },
-  { key: "sheep",      base: 1500,    growth: 1.50, max: 15, guardian: 5 },
-  { key: "landmine",   base: 12000,   growth: 1.50, max: 15, guardian: 6 },
-  { key: "dragonling", base: 150000,  growth: 1.40, max: 20, guardian: 7 },
-  { key: "seaforium",  base: 1000000, growth: 1.80, max: 10, guardian: 8 },
+  // gadgets: guardian = whose first kill teaches it; cost of level L = gyro * L gyros;
+  // cap = min(max, perKill * (Guardians slain - guardian + 1))
+  { key: "dynamite",   gyro: 1, perKill: 2, max: 10, guardian: 1 },
+  { key: "grenade",    gyro: 1, perKill: 2, max: 10, guardian: 2 },
+  { key: "lantern",    gyro: 1, perKill: 1, max: 10, guardian: 3 },
+  { key: "sieve",      gyro: 2, perKill: 1, max: 5,  guardian: 3 },
+  { key: "boots",      gyro: 2, perKill: 1, max: 5,  guardian: 4 },
+  { key: "sheep",      gyro: 2, perKill: 2, max: 10, guardian: 5 },
+  { key: "landmine",   gyro: 2, perKill: 2, max: 10, guardian: 6 },
+  { key: "dragonling", gyro: 3, perKill: 2, max: 10, guardian: 7 },
+  { key: "seaforium",  gyro: 3, perKill: 1, max: 5,  guardian: 8 },
 ];
 // NO=grenade,landmine leaves gadgets out (NO=all: none), to compare runs with and without them.
 const NO = new Set((process.env.NO || "").split(",").filter(Boolean));
@@ -150,7 +157,8 @@ const DT = 1 / CPS;          // one click per step
 const MAX_RUN = 4 * 3600;    // give up on a run after 4 h of play
 
 // ---- account state (survives Resurface) ----
-const A = { shards: 0, tp: 0, tpTotal: 0, talents: {}, guardians: {}, gemsFound: new Set() };
+// gyros / gyrosEarned: Gyrochronatoms banked / ever earned; gadgetLv: permanent gadget levels.
+const A = { shards: 0, tp: 0, tpTotal: 0, talents: {}, guardians: {}, gemsFound: new Set(), gyros: 0, gyrosEarned: 0, gadgetLv: {} };
 // ---- run state ----
 let S;
 
@@ -162,14 +170,14 @@ const tr = (k) => {
 };
 const gl = (k) => (S.lv[k] || 0);
 const dynChance = (l = gl("dynamite")) => (l > 0 ? T.dynBase + T.dynPerLvl * l + T.impact * tr("impact") : 0);
-const dynMult = (l = gl("dynamite")) => T.dynMult + Math.floor(l / 5);
+const dynMult = (l = gl("dynamite")) => T.dynMult + Math.floor(2 * l / 5);
 const grenadeMult = (l = gl("grenade")) => 1 + T.grenadeDmg * l;
-const sheepEvery = (l = gl("sheep")) => (T.sheepBase - l) * (1 - T.blastWave * tr("blastWave"));
+const sheepEvery = (l = gl("sheep")) => (T.sheepBase - T.sheepStep * l) * (1 - T.blastWave * tr("blastWave"));
 const sheepPower = (l = gl("sheep")) => T.sheepSeconds * (1 + T.sheepPerLvl * l);
 const dragonFrac = (l = gl("dragonling")) => (l > 0 ? T.dragonBase + T.dragonPerLvl * l : 0);
 const mineArmTime = (l = gl("landmine")) => T.mineArmBase - T.mineArmPerLvl * l;
-const mineCap = (l = gl("landmine")) => (l > 0 ? T.mineCapBase + Math.floor(l / 3) : 0);
-const mineGuardFrac = (n, l = gl("landmine")) => Math.min(T.mineGuardCap, n * T.mineGuardPct * (1 + 0.1 * l));
+const mineCap = (l = gl("landmine")) => (l > 0 ? T.mineCapBase + Math.floor(l / 2) : 0);
+const mineGuardFrac = (n, l = gl("landmine")) => Math.min(T.mineGuardCap, n * T.mineGuardPct * (1 + T.mineGuardPerLvl * l));
 const travelMult = (boots = gl("boots")) => 1 + TRAVEL * (1.5 + 0.40 * tr("flightMaster"))
   * (1 + 0.20 * tr("wanderlust")) * (1 + T.bootsPerLvl * boots);
 // Average blast multiplier from Mage talents (Fire Power, Combustion, Pyroblast), for shopping.
@@ -182,14 +190,14 @@ const levelMult = () => 1 + T.levelBonus * (levelFor(S.xp) - 1); // same as the 
 const loreMult = () => 1 + T.loreBonus * tr("lore");
 const trophyMult = () => 1 + 0.05 * tr("trophyRoom") * slainCount();
 const satchelMult = () => (tr("satchel") > 0 ? 1 + T.satchelBonus * A.gemsFound.size : 1);
-const momentumMult = () => Math.pow(1 + T.momentum, S.kills.length); // Slayer's Momentum
+const momentumMult = () => Math.pow(1 + T.momentum, Math.min(S.kills.length, T.momentumCap)); // Slayer's Momentum (kills + Tributes, capped)
 const critChance = (l = S.lv.crit) => { const k = 0.03 * tr("keenEdge"); return Math.min(0.05 + 0.02 * l + k, 0.55 + k); };
 const critMultiplier = () => T.critMult + 0.75 * tr("shatter");
-const clickDamage = (l = S.lv.pick) => (1 + l) * Math.pow(2 + 0.15 * tr("masterSmith"), Math.floor(l / 10))
+const clickDamage = (l = S.lv.pick) => (1 + l) * 0.5 * Math.pow(2 + 0.15 * tr("masterSmith"), Math.floor(l / 10))
   * shardMult() * levelMult() * (1 + 0.20 * tr("heavySwing")) * loreMult() * trophyMult() * (1 + T.arcanePower * tr("arcanePower"))
   * momentumMult();
 function drillDPS(l = S.lv.drill, critL = S.lv.crit) {
-  let dps = l * 0.5 * Math.pow(2 + 0.08 * tr("arcaniteGears"), Math.floor(l / 10))
+  let dps = l * 1.5 * Math.pow(2 + 0.08 * tr("arcaniteGears"), Math.floor(l / 10))
     * shardMult() * levelMult() * (1 + 0.20 * tr("overclock") + 0.25 * tr("overdrive")) * loreMult() * trophyMult()
     * (1 + T.arcanePower * tr("arcanePower")) * momentumMult();
   if (tr("foreman") > 0) dps *= 1 + T.foremanBonus;
@@ -210,6 +218,28 @@ const shardGain = () => Math.floor((T.shardDepth + Math.pow(highestSlain(), 1.5)
 const trophyGain = () => (runShare() >= 1 ? S.trophyPending : 0);
 const canResurface = () => S.runBest >= T.resurfaceDepth;
 const firstPoints = (n) => (n > GUARDIANS.length ? T.tpFirstEndless : (T.tpFirst[n - 1] || 0));
+// Gadgets (same as the addon's levelCap / gyroCost).
+const GADGETS = UPGRADES.filter((u) => u.guardian);
+const gadgetCap = (u) => ((A.guardians[u.guardian] || 0) > 0 ? Math.min(u.max, u.perKill * (slainCount() - u.guardian + 1)) : 0);
+const gyroCost = (u) => u.gyro * ((A.gadgetLv[u.key] || 0) + 1);
+// Spend policy: Dynamite = Grenade > Lantern > Sieve > Sheep > Boots (travel only) > Land Mine >
+// Dragonling > Seaforium. Buys the cheapest affordable level within the top two open tiers, and
+// otherwise saves up for them.
+const GYRO_TIERS = [["dynamite", "grenade"], ["lantern"], ["sieve"], ["sheep"], ["boots"], ["landmine"], ["dragonling"], ["seaforium"]];
+function spendGyros() {
+  for (;;) {
+    const open = GYRO_TIERS.map((t) => t.map((k) => GADGETS.find((u) => u.key === k))
+      .filter((u) => !NO.has(u.key) && !(u.key === "boots" && TRAVEL <= 0) && (A.gadgetLv[u.key] || 0) < gadgetCap(u)))
+      .filter((t) => t.length > 0).slice(0, 2).flat();
+    let best = null;
+    for (const u of open) if (gyroCost(u) <= A.gyros && (!best || gyroCost(u) < gyroCost(best))) best = u;
+    if (!best) return;
+    A.gyros -= gyroCost(best);
+    A.gadgetLv[best.key] = (A.gadgetLv[best.key] || 0) + 1;
+    if (S) S.lv[best.key] = A.gadgetLv[best.key];
+  }
+}
+function addGyros(n) { A.gyros += n; A.gyrosEarned += n; if (S) S.gyrosRun += n; spendGyros(); }
 const upgradeCost = (u) => {
   const c = COST_TALENT[u.key];
   return Math.floor(u.base * Math.pow(u.growth, S.lv[u.key]) * (c ? 1 - c[1] * tr(c[0]) : 1));
@@ -222,7 +252,12 @@ function guardianInfo(n) {
     hpBlocks: GUARDIANS[GUARDIANS.length - 1].hpBlocks * Math.pow(T.endlessGrowth, n - GUARDIANS.length),
     regen: T.endlessRegen };
 }
-const oldFoes = (n) => tr("oldFoes") > 0 && (A.guardians[n] || 0) > 0;
+// Beaten for good: the next Guardian is the lowest unbeaten one (account-wide).
+const nextGuardian = () => { let n = 1; while ((A.guardians[n] || 0) > 0) n++; return n; };
+const encounterTime = (n) => T.gTimeBase + T.gTimePer * Math.min(n, GUARDIANS.length) + T.lanternTime * gl("lantern")
+  + T.oldFoesTime * tr("oldFoes");
+const killOre = (gd) => (T.gOreBlocks + 50 * tr("bounty")) * blockReward(gd, "normal") * (1 + 0.40 * tr("trophyHunter"));
+const guardianXP = (gd) => T.xpGuardian * blockXP(gd) * (1 + 0.40 * tr("trophyHunter"));
 
 function oreMult() {
   return fortuneMult() * shardMult() * levelMult() * (1 + 0.30 * tr("richVeins")) * loreMult() * trophyMult() * satchelMult()
@@ -257,12 +292,37 @@ function newBlock() {
 function addXP(x) { S.xp += x * (1 + TRAVEL * 0.15 * tr("pathfinder")); }
 
 // Summon Guardian n (the next one): the current block waits in the stash.
+// HP (S.gHP) and rubble (S.gRubble) are kept per Guardian for the run.
 function summon() {
-  const n = S.kills.length + 1;
+  const n = nextGuardian();
   S.stash = { kind: S.kind, hp: S.hp, maxHP: S.maxHP, gem: S.gem };
   S.kind = "guardian"; S.guardian = n; S.gem = null;
-  S.maxHP = S.hp = blockHP(n * T.tierSize) * guardianInfo(n).hpBlocks * (oldFoes(n) ? 0.40 : 1);
+  S.maxHP = blockHP(n * T.tierSize) * guardianInfo(n).hpBlocks;
+  const frac = S.gHP[n] === undefined ? 1 : S.gHP[n];
+  S.hp = frac * S.maxHP;
   S.fight = freshFight(); S.grenadeAcc = 0;
+  S.fight.best = S.fight.mark = S.fight.start = frac;
+  S.fight.rubble = S.gRubble[n] || 0;
+  S.attempts[n] = (S.attempts[n] || 0) + 1;
+}
+// Timeout or retreat: keep HP and rubble for the run; a timeout starts the regroup cooldown.
+function endEncounter(timedOut) {
+  const n = S.guardian;
+  S.gHP[n] = S.hp / S.maxHP; S.gRubble[n] = S.fight.rubble;
+  if (timedOut) S.regroup = { n, t: T.gRegroup };
+  S.longestFight = Math.max(S.longestFight, S.fight.t);
+  const chip = S.fight.start - S.gHP[n];
+  restoreStash();
+  return chip;
+}
+// Passing a beaten Guardian's depth (same as the addon's G.tribute).
+function tribute(n) {
+  if (!(A.guardians[n] > 0) || S.kills.some((k) => k.n === n)) return;
+  S.ore += T.tributeOre * killOre(n * T.tierSize) * (1 + T.oldFoesOre * tr("oldFoes"));
+  addXP(guardianXP(n * T.tierSize));
+  if (n >= T.trophyFrom && S.trophyPending < T.trophyCap) S.trophyPending++;
+  S.kills.push({ n, t: S.t, fight: 0, tribute: true });
+  addGyros(T.gyroTribute);
 }
 // After a kill or a retreat: the stashed block comes back.
 function restoreStash() {
@@ -285,12 +345,15 @@ function breakBlock(oreMul = 1, how) {
   if (kind === "guardian") {
     // paid at the Guardian's depth 25n; no depth gained, the stashed block comes back
     const n = S.guardian, gd = n * T.tierSize;
-    S.ore += (T.gOreBlocks + 50 * tr("bounty")) * blockReward(gd, "normal") * (1 + 0.40 * tr("trophyHunter"));
-    addXP(T.xpGuardian * blockXP(gd) * (1 + 0.40 * tr("trophyHunter")));
+    S.ore += killOre(gd);
+    addXP(guardianXP(gd));
     if (!A.guardians[n]) { S.tpPending += firstPoints(n); S.firstKills++; S.newKill = true; }
     else if (n >= T.trophyFrom && S.trophyPending < T.trophyCap) S.trophyPending++;
+    const firstKill = !A.guardians[n];
     A.guardians[n] = (A.guardians[n] || 0) + 1;
-    S.kills.push({ n, t: S.t, fight: S.fight.t });
+    if (firstKill) addGyros(n > GUARDIANS.length ? T.gyroFirstEndless : T.gyroFirst[n - 1]);
+    S.kills.push({ n, t: S.t, fight: S.fight.t, tries: S.attempts[n] || 1 });
+    delete S.gHP[n]; delete S.gRubble[n];
     S.longestFight = Math.max(S.longestFight, S.fight.t);
     restoreStash();
     checkUnlocks();
@@ -301,8 +364,10 @@ function breakBlock(oreMul = 1, how) {
   if (kind === "gem" && S.gem) A.gemsFound.add(S.gem);
   S.depth = d + 1;
   S.runBest = Math.max(S.runBest, S.depth);
+  for (const m of [25, 50, 75]) if (S.depth >= m && S.reach[m] === undefined) S.reach[m] = S.t;
   newBlock();
   checkUnlocks();
+  if (d % T.tierSize === 0) tribute(d / T.tierSize);
   if (how !== "seaforium" && S.kind !== "guardian" && random() < T.seaforiumPerLvl * gl("seaforium")) breakBlock(1, "seaforium");
 }
 
@@ -325,14 +390,15 @@ function guardianHit(dmg, src, noWindow) {
   if (f.rubble >= T.gRubbleCap - 1e-9) f.rubble = T.gRubbleCap;
   S.ore += blocks * blockReward(fd, "normal");
 }
-function dealDamage(amount, source, maxBreaks = 25) {
+// gMod scales the hit only against a Guardian (same as the addon)
+function dealDamage(amount, source, maxBreaks = 25, gMod = 1) {
   let breaks = 0;
   while (amount > 0 && breaks < maxBreaks) {
     const g = S.kind === "guardian";
     let mult = 1;
-    if (g) mult = guardianMult(source === "drill");
+    if (g) mult = guardianMult(source === "drill") * gMod;
     else if (S.kind === "ooze" || S.kind === "rare") {
-      if (source === "drill") mult = 1 + 0.20 * tr("reinforcedBit");
+      if (source === "drill") mult = 1 + 0.40 * tr("reinforcedBit");
       else if (source === "blast") mult = 1 + T.masterElements * tr("masterElements");
     }
     const dmg = amount * mult;
@@ -357,8 +423,8 @@ function blastPower(dmg) {
   if (tr("pyroblast") > 0) { S.blasts++; if (S.blasts % T.pyroEvery === 0) { dmg *= T.pyroMult; pyro = true; } }
   return [dmg, pyro];
 }
-function dealBlast(dmg, pyro, already = 0) {
-  dealDamage(dmg - already, "blast", pyro ? 1 + T.pyroBlocks : 2);
+function dealBlast(dmg, pyro, already = 0, gMod = 1) {
+  dealDamage(dmg - already, "blast", pyro ? 1 + T.pyroBlocks : 2, gMod);
   if (tr("ignite") > 0) { S.igniteLeft += T.igniteFrac * tr("ignite") * dmg; S.igniteT = T.igniteTime; }
 }
 
@@ -396,8 +462,9 @@ function mineClick(auto) {
     if (S.slam >= T.slamEvery) { S.slam = 0; dmg *= T.slamMult; S.slamPause = T.slamPause; }
   }
   const boom = random() < dynChance();
-  dealDamage(dmg, "click");
-  if (boom) { const [b, pyro] = blastPower(dmg * dynMult()); dealBlast(b, pyro, dmg); }
+  const gMod = auto ? 1 : T.gClickMult;
+  dealDamage(dmg, "click", 25, gMod);
+  if (boom) { const [b, pyro] = blastPower(dmg * dynMult()); dealBlast(b, pyro, dmg, gMod); }
 }
 
 function useMines() {
@@ -426,7 +493,7 @@ function updateGadgets(dt) {
     if (S.sheepAcc >= sheepEvery() + T.sheepWalk) {
       S.sheepAcc = 0;
       const raw = sheepPower() * drillDPS() * travelMult();
-      if (raw > 0) { const [b, pyro] = blastPower(raw); dealBlast(b, pyro); }
+      if (raw > 0) { const [b, pyro] = blastPower(raw); dealBlast(b, pyro, 0, T.gDrillFrac); }
     }
   }
   if (gl("dragonling") > 0) {
@@ -448,16 +515,15 @@ function updateGadgets(dt) {
   if (S.reckless > 0) S.reckless -= dt;
 }
 
-// Guardians tire: healing halves every gTireHalf seconds of the fight (same as the addon).
-const tiredMult = (t) => Math.pow(0.5, t / T.gTireHalf);
+// No tiring any more: the encounter timer bounds the fight (same as the addon).
 function guardianRegen() {
-  if (S.kind !== "guardian" || oldFoes(S.guardian) || S.slamPause > 0 || S.grenadePause > 0) return 0;
+  if (S.kind !== "guardian" || S.slamPause > 0 || S.grenadePause > 0) return 0;
   let r = guardianInfo(S.guardian).regen * S.maxHP * (1 - 0.20 * tr("sunder"));
   if (S.deepWounds > 0) r *= 1 - 0.15 * tr("deepWounds");
-  return r * tiredMult(S.fight.t);
+  return r;
 }
 
-// Same stuck test as the addon: fight >= 45 s and losing on the 5 s window for 15 s.
+// Same stuck ("stalled") test as the addon: fight >= 45 s and losing on the 5 s window for 15 s.
 function updateGuardian(dt) {
   const f = S.fight;
   const heal = guardianRegen();
@@ -477,44 +543,44 @@ function updateGuardian(dt) {
   }
   f.losing = dps < hps ? f.losing + dt : 0;
   if (f.best < f.mark - 0.005) { f.mark = f.best; f.still = 0; } else f.still += dt;
-  const heals = guardianInfo(S.guardian).regen > 0 && !oldFoes(S.guardian);
+  const heals = guardianInfo(S.guardian).regen > 0;
   f.stuck = heals && f.t >= T.gStuckTime && (f.losing >= T.gLosingTime || f.still >= T.gLosingTime);
+  if (f.stuck && !S.firstStuck) S.firstStuck = { t: S.t, n: S.guardian };
 }
 
 // ---- the player's choices ----
-function avgClickDPS(lv) {
+// Average click damage per second; vsGuardian: manual clicks get gClickMult, the Dragonling doesn't.
+function avgClickDPS(lv, vsGuardian) {
   const cc = critChance(lv.crit), cm = critMultiplier(), op = 0.20 * tr("overpower");
   const one = clickDamage(lv.pick) * (1 + cc * (cm * (1 + op) - 1));
   let d = one * (1 + 0.025 * tr("rhythm") * T.rhythmMax);
   if (tr("seismicSlam") > 0) d *= 1 + (T.slamMult - 1) / T.slamEvery;
-  d = d * CPS + one * dragonFrac(lv.dragonling || 0) * T.dragonRate;
+  d = d * CPS * (vsGuardian ? T.gClickMult : 1) + one * dragonFrac(lv.dragonling || 0) * T.dragonRate;
   return d * (1 + dynChance(lv.dynamite || 0) * (dynMult(lv.dynamite || 0) * blastAvg() - 1));
 }
-function totalDPS(lv) {
+// Damage per second against what's in front of you: a block, or (vsGuardian) a Guardian, which
+// resists the drill and Sheep (gDrillFrac) and takes gClickMult from manual clicks.
+function totalDPS(lv, vsGuardian) {
   const drill = drillDPS(lv.drill, lv.crit) * travelMult(lv.boots || 0);
-  let dps = avgClickDPS(lv) + drill;
   const sh = lv.sheep || 0;
-  if (sh > 0) dps += drill * sheepPower(sh) * blastAvg() / (sheepEvery(sh) + T.sheepWalk);
-  return dps;
+  const sheep = sh > 0 ? drill * sheepPower(sh) * blastAvg() / (sheepEvery(sh) + T.sheepWalk) : 0;
+  if (vsGuardian) return avgClickDPS(lv, true) + (drill * (1 + 0.50 * tr("siegeEngine")) + sheep) * T.gDrillFrac;
+  return avgClickDPS(lv, false) + drill + sheep;
 }
 // Best gain per ore: damage gain for pick/drill/crit and the damage gadgets, ore gain for
 // Prospector's Eye, Gem Sieve and Land Mines (rough estimates). Rocket Boots do nothing here.
 function bestUpgrade(cheapest) {
-  const base = totalDPS(S.lv);
+  const vsG = S.kind === "guardian"; // value upgrades by the damage that hits the current target
+  const base = totalDPS(S.lv, vsG);
   let best = null;
   for (const u of UPGRADES) {
     if (u.max && S.lv[u.key] >= u.max) continue;
-    if (u.guardian && !S.unlocked[u.key]) continue;
-    if (u.key === "boots" && TRAVEL <= 0) continue;
+    if (u.guardian) continue; // gadgets are bought with gyros (spendGyros)
     const l = S.lv[u.key];
     const cost = upgradeCost(u);
     let gain;
     if (u.key === "fortune") gain = 0.25 / fortuneMult();
-    else if (u.key === "sieve") gain = 0.07 / (1 + 0.07 * l);
-    else if (u.key === "landmine") gain = 0.04 / (1 + 0.04 * l);
-    else if (u.key === "seaforium") gain = T.seaforiumPerLvl / (1 + T.seaforiumPerLvl * l);
-    else if (u.key === "grenade") gain = (grenadeMult(l + 1) / grenadeMult(l) - 1) * (S.kind === "guardian" ? 1 : 0.5);
-    else { const lv = { ...S.lv, [u.key]: l + 1 }; gain = totalDPS(lv) / base - 1; }
+    else { const lv = { ...S.lv, [u.key]: l + 1 }; gain = totalDPS(lv, vsG) / base - 1; }
     const value = cheapest ? -cost : gain / cost;
     if (!best || value > best.value) best = { u, cost, value };
   }
@@ -547,59 +613,73 @@ function spendTalents() {
   }
 }
 
-// One run with the summon policy: summon Guardian n once depth >= 25n + gPush (+ gRetryPush per
-// failed try at it). A fight that hasn't won after gPatience seconds is a fail: Retreat, mine
-// gRetryPush more depths, try again. After two fails, stop summoning. Resurface once the run is a
-// full expedition (fullRun) and either a new Guardian (first kill ever) has died or two tries failed.
+// One run with the summon policy: summon the lowest unbeaten Guardian n once depth >= 25n + gPush
+// (+ gRetryPush per failed try) and it isn't regrouping. Each encounter is timed; on a timeout its
+// HP is kept. A try that took off less than gMinChip of its HP is a fail: mine gRetryPush more
+// depths, and try again. It keeps going while its tries keep chipping, up to gMaxFails fails (2:
+// the design's "stops getting it lower -> Resurface"; T_gMaxFails=99 T_gRetryPush=10 for a player who
+// keeps digging) or gGiveUp seconds of run time: then no more tries. Resurface once the run
+// is a full expedition (fullRun) and either a new Guardian (first kill ever) has died or it gave up.
 function playRun(stopAt) {
   const lv = {};
-  for (const u of UPGRADES) lv[u.key] = 0;
+  for (const u of UPGRADES) lv[u.key] = u.guardian ? (A.gadgetLv[u.key] || 0) : 0; // gadgets are kept
   S = { depth: 1, runBest: 1, ore: 0, xp: 0, lv, t: 0, unlocked: {},
     lastClick: -100, rhythm: 0, slam: 0, slamPause: 0, deepWounds: 0, stepDmg: 0, kills: [], firstKills: 0,
     mines: 0, mineTimer: 0, sheepAcc: 0, dragonAcc: 0, grenadeAcc: 0, grenadePause: 0, igniteLeft: 0, igniteT: 0,
     reckless: 0, recklessLast: -1000, crits: 0, blasts: 0, gStat: {},
-    tpPending: 0, trophyPending: 0, stash: null, newKill: false, longestFight: 0, fails: 0, extra: {} };
+    tpPending: 0, trophyPending: 0, reach: {}, firstStuck: null, stash: null, newKill: false, longestFight: 0, fails: 0, extra: {},
+    gHP: {}, gRubble: {}, regroup: null, attempts: {}, wallAt: null, gyrosRun: 0 };
+  spendGyros();
+  checkUnlocks();
   newBlock();
   let reason = "done";
   while (true) {
     S.stepDmg = 0;
     mineClick();
     const dps = drillDPS();
-    if (dps > 0) dealDamage(dps * travelMult() * DT, "drill");
+    if (dps > 0) dealDamage(dps * travelMult() * DT, "drill", 25, T.gDrillFrac);
     updateGadgets(DT);
     if (S.kind === "guardian") updateGuardian(DT);
     if (S.slamPause > 0) S.slamPause -= DT;
     if (S.deepWounds > 0) S.deepWounds -= DT;
+    if (S.regroup && (S.regroup.t -= DT) <= 0) S.regroup = null;
     S.t += DT;
 
     const stuck = S.kind === "guardian" && S.fight.stuck && S.fight.rubble >= T.gRubbleCap;
     shop(stuck); // once stuck with the rubble gone, buy anything that helps
     if (S.kind === "guardian") {
-      if (S.fight.t >= T.gPatience) {
-        const n = S.guardian;
-        S.longestFight = Math.max(S.longestFight, S.fight.t);
-        S.fails++; S.extra[n] = (S.extra[n] || 0) + T.gRetryPush;
-        S.lastFail = { n, best: S.fight.best, ratio: S.fight.ratio };
-        restoreStash();
+      if (S.fight.t >= encounterTime(S.guardian)) {
+        const n = S.guardian, ratio = S.fight.ratio;
+        const chip = endEncounter(true);
+        if (S.wallAt === null) S.wallAt = S.t;
+        if (chip < T.gMinChip) {
+          S.fails++; S.extra[n] = (S.extra[n] || 0) + T.gRetryPush;
+          S.lastFail = { n, best: S.gHP[n], ratio };
+        }
       }
     } else {
-      const n = S.kills.length + 1;
-      if (S.fails < 2 && S.depth >= n * T.tierSize + T.gPush + (S.extra[n] || 0)) summon();
+      const n = nextGuardian();
+      // a player who's been at it this long Resurfaces for the shards instead
+      if (S.t >= T.gGiveUp && S.fails < T.gMaxFails && !S.newKill) { S.fails = T.gMaxFails; S.lastFail = S.lastFail || { n, best: S.gHP[n] === undefined ? 1 : S.gHP[n] }; }
+      if (S.fails < T.gMaxFails && !S.regroup && S.depth >= n * T.tierSize + T.gPush + (S.extra[n] || 0)) summon();
     }
     if (stopAt) { // tuner: stop as soon as Guardian stopAt dies, or the policy gives up
-      if (S.kills.some((k) => k.n === stopAt)) return { passed: true };
-      if (S.fails >= 2 || S.t >= MAX_RUN) return { passed: false };
+      if (S.kills.some((k) => k.n === stopAt && !k.tribute)) return { passed: true };
+      if (S.fails >= T.gMaxFails || S.t >= MAX_RUN) return { passed: false };
     }
-    if (S.kind !== "guardian" && canResurface() && S.t >= T.fullRun && (S.newKill || S.fails >= 2)) break;
+    if (S.kind !== "guardian" && canResurface() && S.t >= T.fullRun && (S.newKill || S.fails >= T.gMaxFails)) break;
     if (S.t >= MAX_RUN) { reason = "time limit"; break; }
   }
   const trophies = trophyGain();
   const tp = S.tpPending + Math.floor((A.trophies + trophies) / T.trophyPerTP);
   const result = {
     depth: S.runBest, time: S.t, k: highestSlain(), tp, tpFirst: S.tpPending, trophies, shards: shardGain(),
-    reason, longest: S.longestFight, level: levelFor(S.xp), lastFail: S.lastFail,
+    reason, reach: S.reach, firstStuck: S.firstStuck, longest: S.longestFight, level: levelFor(S.xp), lastFail: S.lastFail,
     gadgets: UPGRADES.filter((u) => u.guardian && S.lv[u.key] > 0).map((u) => `${u.key}${S.lv[u.key]}`).join(" "),
-    kills: S.kills.map((k) => `${guardianInfo(k.n).name.split(" ")[0]} ${(k.t / 60).toFixed(0)}m/${(k.fight / 60).toFixed(1)}`),
+    tributes: S.kills.filter((k) => k.tribute).length,
+    kills: S.kills.filter((k) => !k.tribute).map((k) => `${guardianInfo(k.n).name.split(" ")[0]} ${(k.t / 60).toFixed(0)}m/${k.tries}x`),
+    newKills: S.firstKills, wall: nextGuardian(), wallHP: S.gHP[nextGuardian()], wallTries: S.attempts[nextGuardian()] || 0,
+    wallAt: S.wallAt, lantern: S.lv.lantern, gyrosRun: S.gyrosRun,
   };
   A.trophies = (A.trophies + trophies) % T.trophyPerTP;
   A.tp += tp; A.tpTotal += tp;
@@ -619,12 +699,13 @@ const pad = (s, n) => String(s).padEnd(n);
 const TUNE = process.argv[2] === "tune";
 const TUNE_MARGIN = Number(process.env.MARGIN) || 0.8;
 function snapshot() {
-  return { seed, A: { ...A, talents: { ...A.talents }, guardians: { ...A.guardians }, gemsFound: new Set(A.gemsFound) } };
+  return { seed, A: { ...A, talents: { ...A.talents }, guardians: { ...A.guardians }, gemsFound: new Set(A.gemsFound),
+    gadgetLv: { ...A.gadgetLv } } };
 }
 function restore(snap) {
   seed = snap.seed;
   Object.assign(A, snap.A, { talents: { ...snap.A.talents }, guardians: { ...snap.A.guardians },
-    gemsFound: new Set(snap.A.gemsFound) });
+    gemsFound: new Set(snap.A.gemsFound), gadgetLv: { ...snap.A.gadgetLv } });
 }
 function setHpBlocks(n, v) {
   if (n <= GUARDIANS.length) GUARDIANS[n - 1].hpBlocks = v;
@@ -636,12 +717,12 @@ if (TUNE) {
   for (let n = 3; n <= GUARDIANS.length; n++) GUARDIANS[n - 1].hpBlocks = WALL;
   const firstRun = (n) => (n === 3 ? 1 : 2 * n - 5);
   const LAST = GUARDIANS.length + 1; // the first endless one sets endlessGrowth
-  T.endlessGrowth = 1e6;
+  T.endlessGrowth = 1e30; // a wall until the first endless one is tuned
   let n = 3;
   for (let r = 1; n <= LAST; r++) {
     if (firstRun(n) === r) {
       const snap = snapshot();
-      let lo = 1, hi = 1e15; // kill at lo, fail at hi
+      let lo = 1, hi = 1e25; // kill at lo, fail at hi
       for (let i = 0; i < 60 && hi / lo > 1.02; i++) {
         const mid = Math.sqrt(lo * hi);
         setHpBlocks(n, mid);
@@ -665,34 +746,42 @@ const ALL_RANKS = TALENTS.reduce((a, t) => a + t.ranks, 0);
 console.log(`Stonedeep economy sim: ${RUNS} runs, ${CPS} clicks/s, class ${CLASS}${process.env.ALLCLASS ? " (all talents active)" : ""},`
   + ` PUSH=${T.gPush}, gadgets left out: ${[...NO].join(",") || "none"}, drill always on, standing still (no travel bonus)\n`);
 console.log(pad("Run", 4) + pad("Hours", 7) + pad("Shards", 7) + pad("Depth", 6) + pad("Time", 7) + pad("k", 3) + pad("+TP", 5)
-  + pad("Troph", 6) + pad("+Sh", 5) + pad("Longest", 8) + pad("Spent", 6) + "Kills (run min / fight min)");
-let hours = 0, classAt = null, allAt = null, loreAt = null, maxFight = 0, totalShards = 0;
-const runMins = [];
+  + pad("Troph", 6) + pad("+Sh", 5) + pad("Trib", 5) + pad("New", 4) + pad("Spent", 6) + "Kills (run min / tries)  | wall at Resurface");
+let hours = 0, classAt = null, allAt = null, loreAt = null, maxFight = 0, totalShards = 0, totalNew = 0;
+const runMins = [], firstKillRun = {};
 A.trophies = 0;
 for (let r = 1; r <= RUNS; r++) {
   const startSh = A.shards;
+  const before = new Set(Object.keys(A.guardians).filter((n) => A.guardians[n] > 0));
   const x = playRun();
+  for (const n of Object.keys(A.guardians)) if (A.guardians[n] > 0 && !before.has(n)) firstKillRun[n] = r;
   hours += x.time / 3600;
   totalShards += x.shards;
+  totalNew += x.newKills;
   runMins.push(x.time / 60);
   maxFight = Math.max(maxFight, x.longest);
   const spent = spentTotal();
   if (!classAt && spentIn(CLASS) >= CLASS_RANKS) classAt = { r, hours };
   if (!allAt && spent >= ALL_RANKS) allAt = { r, hours };
   if (!loreAt && spent >= T.loreReq) loreAt = { r, hours };
-  const fail = x.lastFail ? `  (gave up on ${guardianInfo(x.lastFail.n).name.split(" ")[0]}: ${Math.round(x.lastFail.best * 100)}% HP left)` : "";
+  const wall = `${guardianInfo(x.wall).name.split(" ")[0]} ${x.wallHP === undefined ? "untried" : Math.round(x.wallHP * 100) + "% HP, " + x.wallTries + " tries"}`;
   console.log(pad(r, 4) + pad(hours.toFixed(1), 7) + pad(startSh, 7) + pad(x.depth, 6) + pad((x.time / 60).toFixed(0) + "m", 7)
     + pad(x.k, 3) + pad(x.tp, 5) + pad(`${x.trophies}(${A.trophies})`, 6) + pad(x.shards, 5)
-    + pad((x.longest / 60).toFixed(1) + "m", 8) + pad(spent, 6) + x.kills.join(", ") + fail
+    + pad(x.tributes, 5) + pad(x.newKills, 4) + pad(spent, 6) + (x.kills.join(", ") || "-") + "  | " + wall
     + (x.reason !== "done" ? "  [" + x.reason + "]" : ""));
+  const mm = (t) => (t === undefined || t === null ? "-" : (t / 60).toFixed(0) + "m");
+  console.log(`      depth 25/50/75 at ${mm(x.reach[25])}/${mm(x.reach[50])}/${mm(x.reach[75])}, first timeout at ${mm(x.wallAt)}, gyros +${x.gyrosRun} (bank ${A.gyros}, earned ${A.gyrosEarned}), gadgets: ${x.gadgets || "none"}`
+    + (x.firstStuck ? `, first stalled at ${guardianInfo(x.firstStuck.n).name.split(" ")[0]} ${mm(x.firstStuck.t)}` : ", never stalled"));
 }
 const avg = runMins.reduce((a, b) => a + b, 0) / runMins.length;
 const normalPerH = totalShards / hours, zeroKillPerH = T.shardDepth * 3600 / T.fullRun;
 console.log(`\nRuns: ${Math.min(...runMins).toFixed(0)}-${Math.max(...runMins).toFixed(0)} min, average ${avg.toFixed(0)} min (target 30-60)`);
+console.log(`New Guardian kills: ${totalNew} in ${RUNS} runs = ${(totalNew / RUNS).toFixed(2)} per run (target ~0.5, one every ~2 runs)`);
+console.log(`First kill run: ${Object.keys(firstKillRun).sort((a, b) => a - b).map((n) => `${guardianInfo(Number(n)).name.split(" ")[0]} ${firstKillRun[n]}`).join(", ") || "none"}`);
 console.log(`First full ${CLASS} tree (${CLASS_RANKS} ranks): ${classAt ? `run ${classAt.r}, ${classAt.hours.toFixed(1)} h` : "not reached"} (target 10-15 h)`);
 console.log(`All ${ALL_RANKS} ranks: ${allAt ? `run ${allAt.r}, ${allAt.hours.toFixed(1)} h` : `not reached (${spentTotal()} spent after ${hours.toFixed(1)} h)`} (target 60 h or more)`);
 console.log(`Lore opens (${T.loreReq} spent): ${loreAt ? `run ${loreAt.r}, ${loreAt.hours.toFixed(1)} h` : "not reached"}`);
-console.log(`Longest fight: ${(maxFight / 60).toFixed(1)} min (target: none over 40 min; fails retreat at ${T.gPatience / 60} min)`);
+console.log(`Longest encounter: ${(maxFight / 60).toFixed(1)} min (timer ${T.gTimeBase + T.gTimePer}-${T.gTimeBase + T.gTimePer * GUARDIANS.length} s + Lantern)`);
 console.log(`Shards per hour: ${normalPerH.toFixed(1)} normal vs ${zeroKillPerH.toFixed(1)} for a 0-kill loop`
   + ` (x${(normalPerH / zeroKillPerH).toFixed(1)}; target x10 or more)`);
 console.log(`\nTalents after the last run: ${JSON.stringify(A.talents)}`);

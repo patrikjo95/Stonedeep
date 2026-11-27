@@ -119,7 +119,8 @@ local DESC = {
     bounty          = function(r) return ("Guardians drop %d blocks' worth of ore (normally %d)."):format(T.gOreBlocks + 50 * r, T.gOreBlocks) end,
     trophyRoom      = function(r) return ("+%d%% damage and ore for each different Guardian you've slain (now +%d%%).")
                           :format(5 * r, 5 * r * ns.slainCount()) end,
-    oldFoes         = function() return "Guardians you've already slain have 60% less HP and don't heal. New Guardians are unaffected." end,
+    oldFoes         = function() return ("Beaten Guardians pay +%d%% Tribute ore, and every Guardian encounter lasts %d s longer.")
+                          :format(pct(T.oldFoesOre), T.oldFoesTime) end,
 
     firePower       = function(r) return ("Blasts (Dynamite, Explosive Sheep) deal +%d%% damage."):format(pct(T.firePower) * r) end,
     impact          = function(r) return ("+%d%% Dynamite chance (once you have Dynamite)."):format(pct(T.impact) * r) end,
@@ -138,7 +139,7 @@ local DESC = {
     autoHammer      = function(r) return ("Drills crit at %d%% of your click crit chance, with your crit damage."):format(50 * r) end,
     overdrive       = function(r) return ("+%d%% drill speed."):format(25 * r) end,
     arcaniteGears   = function(r) return ("Every 10 drill levels multiply its speed by x%.2f instead of x2."):format(2 + 0.08 * r) end,
-    foreman         = function() return ("A foreman buys the cheapest upgrade or gadget you can afford every %d s (toggle below). Drills +%d%%.")
+    foreman         = function() return ("A foreman buys the cheapest upgrade (not gadgets) you can afford every %d s (toggle below). Drills +%d%%.")
                           :format(T.foremanEvery, pct(T.foremanBonus)) end,
 
     wanderlust      = function(r) return ("The bonus part of every travel speed is %d%% bigger."):format(20 * r) end,
@@ -553,7 +554,7 @@ end)
 foremanCheck:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
     GameTooltip:AddLine("Totemic Mastery")
-    GameTooltip:AddLine(("When on, the foreman buys the cheapest upgrade or gadget you can afford every %d seconds (Shaman only)."):format(T.foremanEvery),
+    GameTooltip:AddLine(("When on, the foreman buys the cheapest upgrade you can afford (never gadgets) every %d seconds (Shaman only)."):format(T.foremanEvery),
         1, 1, 1, true)
     GameTooltip:Show()
 end)
