@@ -287,13 +287,18 @@ local function makeIconButton(size)
     b.border = b:CreateTexture(nil, "BACKGROUND")
     b.border:SetAllPoints()
     b.icon = b:CreateTexture(nil, "ARTWORK")
-    b.icon:SetPoint("TOPLEFT", 1, -1)
-    b.icon:SetPoint("BOTTOMRIGHT", -1, 1)
+    b.icon:SetPoint("TOPLEFT", 2, -2)
+    b.icon:SetPoint("BOTTOMRIGHT", -2, 2)
     b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
     b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
     b.rank = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    b.rank:SetPoint("BOTTOMRIGHT", 3, -3)
+    b.rank:SetPoint("BOTTOMRIGHT", 4, -4)
     b.rank:SetShadowOffset(1, -1)
+    -- dark plate behind the rank, like the game's talent frame
+    b.plate = b:CreateTexture(nil, "OVERLAY", nil, -1)
+    b.plate:SetColorTexture(0, 0, 0, 0.85)
+    b.plate:SetPoint("TOPLEFT", b.rank, "TOPLEFT", -2, 1)
+    b.plate:SetPoint("BOTTOMRIGHT", b.rank, "BOTTOMRIGHT", 1, -1)
     b.spark = b:CreateTexture(nil, "OVERLAY")
     b.spark:SetTexture("Interface\\AddOns\\" .. ADDON .. "\\media\\spark")
     b.spark:SetBlendMode("ADD")
@@ -598,11 +603,18 @@ local RANK_GREY, RANK_GREEN, RANK_GOLD = "|cff999999", "|cff40ff40", "|cffffd100
 local function refreshButton(b)
     local t = b.talent
     local r = rank(t.key)
-    local open = unlocked(t) and not inactive(t)
     -- Inactive trees are greyed out; learned ranks still show what you have there.
-    local v = inactive(t) and 0.5 or (open and 1 or 0.6)
-    b.icon:SetDesaturated(not open)
+    -- Like the game: gold border = maxed, green = learned or learnable now, grey = not taken.
+    -- Talents with no ranks are desaturated unless you can learn them now, so what you've
+    -- specced into stands out.
+    local maxed = t ~= LORE and r >= t.ranks
+    local learnable = canLearn(t)
+    local v = inactive(t) and 0.5 or ((r > 0 or learnable) and 1 or 0.5)
+    b.icon:SetDesaturated(r == 0 and not learnable)
     b.icon:SetVertexColor(v, v, v)
+    if maxed then b.border:SetColorTexture(1, 0.82, 0)
+    elseif r > 0 or learnable then b.border:SetColorTexture(0.25, 0.9, 0.25)
+    else b.border:SetColorTexture(0.25, 0.25, 0.25) end
     if t == LORE then
         b.rank:SetText((r > 0 and RANK_GREEN or RANK_GREY) .. r .. "|r")
     else
