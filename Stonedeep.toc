@@ -2,7 +2,8 @@
 ## Title: Stonedeep
 ## Notes: An idle mining game for flight paths and long runs. /dig to play.
 ## Author: You
-## Version: 0.1.0
+## Version: @project-version@
+## X-Curse-Project-ID: 1837286
 ## SavedVariables: StonedeepDB
 ## IconTexture: Interface\Icons\Trade_Mining
 ## AddonCompartmentFunc: Stonedeep_Toggle

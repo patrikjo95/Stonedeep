@@ -1,0 +1,8 @@
+package-as: Stonedeep
+
+ignore:
+  - tools
+  - .luacheckrc
+  - .luarc.json
+  - .gitattributes
+  - .vscode

@@ -119,7 +119,8 @@ local DESC = {
     bounty          = function(r) return ("Guardians drop %d blocks' worth of ore (normally %d)."):format(T.gOreBlocks + 50 * r, T.gOreBlocks) end,
     trophyRoom      = function(r) return ("+%d%% damage and ore for each different Guardian you've slain (now +%d%%).")
                           :format(5 * r, 5 * r * ns.slainCount()) end,
-    oldFoes         = function() return "Guardians you've already slain have 60% less HP and don't heal. New Guardians are unaffected." end,
+    oldFoes         = function() return ("Beaten Guardians pay +%d%% Tribute ore, and every Guardian encounter lasts %d s longer.")
+                          :format(pct(T.oldFoesOre), T.oldFoesTime) end,
 
     firePower       = function(r) return ("Blasts (Dynamite, Explosive Sheep) deal +%d%% damage."):format(pct(T.firePower) * r) end,
     impact          = function(r) return ("+%d%% Dynamite chance (once you have Dynamite)."):format(pct(T.impact) * r) end,
@@ -138,7 +139,7 @@ local DESC = {
     autoHammer      = function(r) return ("Drills crit at %d%% of your click crit chance, with your crit damage."):format(50 * r) end,
     overdrive       = function(r) return ("+%d%% drill speed."):format(25 * r) end,
     arcaniteGears   = function(r) return ("Every 10 drill levels multiply its speed by x%.2f instead of x2."):format(2 + 0.08 * r) end,
-    foreman         = function() return ("A foreman buys the cheapest upgrade or gadget you can afford every %d s (toggle below). Drills +%d%%.")
+    foreman         = function() return ("A foreman buys the cheapest upgrade (not gadgets) you can afford every %d s (toggle below). Drills +%d%%.")
                           :format(T.foremanEvery, pct(T.foremanBonus)) end,
 
     wanderlust      = function(r) return ("The bonus part of every travel speed is %d%% bigger."):format(20 * r) end,
@@ -286,13 +287,18 @@ local function makeIconButton(size)
     b.border = b:CreateTexture(nil, "BACKGROUND")
     b.border:SetAllPoints()
     b.icon = b:CreateTexture(nil, "ARTWORK")
-    b.icon:SetPoint("TOPLEFT", 1, -1)
-    b.icon:SetPoint("BOTTOMRIGHT", -1, 1)
+    b.icon:SetPoint("TOPLEFT", 2, -2)
+    b.icon:SetPoint("BOTTOMRIGHT", -2, 2)
     b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
     b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
     b.rank = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    b.rank:SetPoint("BOTTOMRIGHT", 3, -3)
+    b.rank:SetPoint("BOTTOMRIGHT", 4, -4)
     b.rank:SetShadowOffset(1, -1)
+    -- dark plate behind the rank, like the game's talent frame
+    b.plate = b:CreateTexture(nil, "OVERLAY", nil, -1)
+    b.plate:SetColorTexture(0, 0, 0, 0.85)
+    b.plate:SetPoint("TOPLEFT", b.rank, "TOPLEFT", -2, 1)
+    b.plate:SetPoint("BOTTOMRIGHT", b.rank, "BOTTOMRIGHT", 1, -1)
     b.spark = b:CreateTexture(nil, "OVERLAY")
     b.spark:SetTexture("Interface\\AddOns\\" .. ADDON .. "\\media\\spark")
     b.spark:SetBlendMode("ADD")
@@ -553,7 +559,7 @@ end)
 foremanCheck:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
     GameTooltip:AddLine("Totemic Mastery")
-    GameTooltip:AddLine(("When on, the foreman buys the cheapest upgrade or gadget you can afford every %d seconds (Shaman only)."):format(T.foremanEvery),
+    GameTooltip:AddLine(("When on, the foreman buys the cheapest upgrade you can afford (never gadgets) every %d seconds (Shaman only)."):format(T.foremanEvery),
         1, 1, 1, true)
     GameTooltip:Show()
 end)
@@ -597,11 +603,18 @@ local RANK_GREY, RANK_GREEN, RANK_GOLD = "|cff999999", "|cff40ff40", "|cffffd100
 local function refreshButton(b)
     local t = b.talent
     local r = rank(t.key)
-    local open = unlocked(t) and not inactive(t)
     -- Inactive trees are greyed out; learned ranks still show what you have there.
-    local v = inactive(t) and 0.5 or (open and 1 or 0.6)
-    b.icon:SetDesaturated(not open)
+    -- Like the game: gold border = maxed, green = learned or learnable now, grey = not taken.
+    -- Talents with no ranks are desaturated unless you can learn them now, so what you've
+    -- specced into stands out.
+    local maxed = t ~= LORE and r >= t.ranks
+    local learnable = canLearn(t)
+    local v = inactive(t) and 0.5 or ((r > 0 or learnable) and 1 or 0.5)
+    b.icon:SetDesaturated(r == 0 and not learnable)
     b.icon:SetVertexColor(v, v, v)
+    if maxed then b.border:SetColorTexture(1, 0.82, 0)
+    elseif r > 0 or learnable then b.border:SetColorTexture(0.25, 0.9, 0.25)
+    else b.border:SetColorTexture(0.25, 0.25, 0.25) end
     if t == LORE then
         b.rank:SetText((r > 0 and RANK_GREEN or RANK_GREY) .. r .. "|r")
     else
