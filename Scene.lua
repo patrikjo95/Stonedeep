@@ -808,6 +808,154 @@ function ns.CreateScene(parent)
     end
 
     ------------------------------------------------------------------
+    -- The lift: a cage on a rope at the left edge of the cave, shown while parked. A ride
+    -- slides it up or down (1 s) while the old layer's wall fades into the new one.
+    -- lift_cage.tga is 32x32 art (x4): drawn 1:1 at 32x32 so its pixels match the scene.
+    ------------------------------------------------------------------
+    local lift = { parked = false, t = nil, life = 1, up = false }
+    do
+        local CAGE, CAGE_X, REST_Y = 32, 6, FLOOR_Y + 4 -- cage bottom sits just above the floor
+        lift.layer = CreateFrame("Frame", nil, scene)
+        lift.layer:SetAllPoints()
+        lift.layer:SetFrameLevel(vein:GetFrameLevel() + 3)
+        -- the cage's own rope only covers its texture: a line from the scene top keeps it endless
+        lift.rope = lift.layer:CreateTexture(nil, "ARTWORK", nil, 0)
+        lift.rope:SetColorTexture(168 / 255, 138 / 255, 88 / 255, 1)
+        lift.rope:SetWidth(2)
+        lift.cage = lift.layer:CreateTexture(nil, "ARTWORK", nil, 1)
+        lift.cage:SetSize(CAGE, CAGE)
+        lift.cage:SetTexture(MEDIA .. "lift_cage") -- if the file is missing it just draws nothing
+        lift.layer:Hide()
+        -- the old wall, faded out over the ride (above the wall, below the floor shade)
+        lift.oldWall = scene:CreateTexture(nil, "BACKGROUND", nil, 1)
+        lift.oldWall:SetAllPoints()
+        lift.oldWall:SetTexture(MEDIA .. "wall")
+        lift.oldWall:Hide()
+        floorShade:SetDrawLayer("BACKGROUND", 2)
+        -- a parked gallery reads as worked-out: the wall a little dimmer
+        lift.dim = scene:CreateTexture(nil, "BACKGROUND", nil, 2)
+        lift.dim:SetAllPoints()
+        lift.dim:SetColorTexture(0, 0, 0, 0.18)
+        lift.dim:Hide()
+        -- y = cage bottom above the scene bottom
+        function lift.place(y)
+            lift.cage:ClearAllPoints()
+            lift.cage:SetPoint("BOTTOMLEFT", scene, "BOTTOMLEFT", CAGE_X, y)
+            lift.rope:ClearAllPoints()
+            lift.rope:SetPoint("TOP", scene, "TOPLEFT", CAGE_X + CAGE / 2, 0)
+            local h = H - y - CAGE + 2
+            if h > 0 then lift.rope:SetHeight(h); lift.rope:Show() else lift.rope:Hide() end
+        end
+        lift.place(REST_Y)
+        function lift.update(dt)
+            if not lift.t then return end
+            lift.t = lift.t + dt
+            local f = min(1, lift.t / lift.life)
+            local function ss(x) return x * x * (3 - 2 * x) end -- smoothstep
+            local top = H + 4
+            local y
+            local alpha = 1
+            if lift.up then
+                -- up: out of the top over the first half, then the new stop's cage comes down to rest
+                if f < 0.5 then y = REST_Y + (top - REST_Y) * ss(f * 2)
+                else y = top + (REST_Y - top) * ss((f - 0.5) * 2) end
+            elseif lift.parked then
+                y = top + (REST_Y - top) * ss(f) -- down to another stop: drops in from the top
+            else
+                -- down to the frontier: the cage sinks through the floor and fades out
+                y = REST_Y - (CAGE + REST_Y) * ss(f)
+                alpha = 1 - ss(f)
+            end
+            lift.place(y)
+            lift.layer:SetAlpha(alpha)
+            lift.oldWall:SetAlpha(1 - ss(f))
+            if f >= 1 then
+                lift.t = nil
+                lift.oldWall:Hide()
+                lift.place(REST_Y)
+                lift.layer:SetAlpha(1)
+                lift.layer:SetShown(lift.parked)
+            end
+        end
+    end
+
+    ------------------------------------------------------------------
+    -- Guardian Seal: a cracked barrier across the bottom of the vein, tinted in the Guardian's
+    -- colour (art 64x16, drawn 4:1 and centred on the shaft). It crumbles when the seal breaks.
+    ------------------------------------------------------------------
+    local seal = { color = nil, t = nil }
+    do
+        local SW = VEIN_SIZE + 16
+        seal.layer = CreateFrame("Frame", nil, scene)
+        seal.layer:SetAllPoints()
+        seal.layer:SetFrameLevel(vein:GetFrameLevel() + 3)
+        seal.tex = seal.layer:CreateTexture(nil, "ARTWORK")
+        seal.tex:SetSize(SW, SW / 4)
+        seal.tex:SetTexCoord(0, 1, 0, 1)
+        seal.y = VEIN_Y - VEIN_SIZE / 2 + SW / 8 -- along the bottom edge of the vein
+        seal.tex:SetPoint("CENTER", scene, "CENTER", 0, seal.y)
+        seal.layer:Hide()
+        function seal.update(dt)
+            if not seal.t then return end
+            seal.t = seal.t + dt
+            local f = min(1, seal.t / 0.5)
+            seal.tex:SetAlpha(1 - f)
+            seal.tex:ClearAllPoints()
+            seal.tex:SetPoint("CENTER", scene, "CENTER", 0, seal.y - 6 * f)
+            if f >= 1 then
+                seal.t = nil
+                seal.layer:Hide()
+            end
+        end
+    end
+    -- color = the sealing Guardian's colour, nil = no seal here.
+    function S:SetSeal(color)
+        if seal.t then return end -- let a crumble finish
+        if not color then seal.layer:Hide(); seal.color = nil; return end
+        if seal.color ~= color then
+            seal.color = color
+            seal.tex:SetTexture(MEDIA .. "seal_barrier")
+            seal.tex:SetVertexColor(rgb(color))
+        end
+        seal.tex:SetAlpha(1)
+        seal.tex:ClearAllPoints()
+        seal.tex:SetPoint("CENTER", scene, "CENTER", 0, seal.y)
+        seal.layer:Show()
+    end
+    -- The seal breaks: the barrier swaps to its crumble art, slides down and fades, chips fly.
+    function S:SealBreak()
+        if not scene:IsVisible() or not seal.color then return end
+        local c = seal.color
+        seal.tex:SetTexture(MEDIA .. "seal_crumble")
+        seal.tex:SetVertexColor(rgb(c))
+        seal.layer:Show()
+        seal.t = 0
+        seal.color = nil
+        for _ = 1, 14 do
+            spawnChip((random() - 0.5) * VEIN_SIZE, seal.y, random() < 0.5 and -1 or 1, rgb(c))
+        end
+        sceneShake, shakeAmp = max(sceneShake, 0.25), 3
+    end
+
+    -- parked: show the cage at rest and dim the wall.
+    function S:SetLift(parked)
+        parked = parked and true or false
+        lift.dim:SetShown(parked)
+        if lift.parked == parked then return end
+        lift.parked = parked
+        if not lift.t then lift.layer:SetShown(parked) end
+    end
+    -- A ride: up = toward the surface. oldWall = the old layer's wall tint, life = seconds.
+    function S:LiftRide(up, oldWall, life)
+        if not scene:IsVisible() then return end
+        lift.up, lift.t, lift.life = up and true or false, 0, life or 1
+        lift.oldWall:SetVertexColor(rgb(oldWall))
+        lift.oldWall:SetAlpha(1)
+        lift.oldWall:Show()
+        lift.layer:Show()
+    end
+
+    ------------------------------------------------------------------
     -- Animation loop (only runs while the window is visible)
     ------------------------------------------------------------------
     local function updateGuardian(dt, sx, sy)
@@ -952,6 +1100,8 @@ function ns.CreateScene(parent)
         end
 
         updateGadgetFx(dt)
+        lift.update(dt)
+        seal.update(dt)
         updateParticles(dt)
     end)
 

@@ -55,6 +55,8 @@ blit("vein_ooze", 520, 10, [110, 110]);
 blit("landmine", 150, 250, [40, 40]); blit("landmine", 190, 250, [40, 40]);
 blit("dynamite", 420, 230, [48, 48]);
 blit("explosion", 470, 190, [96, 96], [1, 1, 1], 0, null, true);
+blit("lift_cage", 20, 20, [128, 128]);
+blit("lift_icon", 120, 230, [64, 64]);
 
 // Minimal PNG encoder
 function writePNG(file) {
@@ -89,3 +91,15 @@ GUARDIANS.forEach((n, k) => {
   blit(n, x + 128, y, [128, 128], [1, 1, 1], 128, 128);
 });
 writePNG(OUT.replace(/(.png)?$/i, "") .replace(/-preview$/, "") + "-guardians.png");
+
+// Guardian Seal barrier: untinted, Hogger orange-brown, Firelord red, and the crumble frame.
+if (fs.existsSync(path.join(MEDIA, "seal_barrier.tga"))) {
+  W = 2 * 256 + 48; H = 4 * 64 + 5 * 16; C = new Float32Array(W * H * 3);
+  blit("wall", 0, 0, [W, H], [0.55, 0.45, 0.35]);
+  const rows = [[1, 1, 1], [0.85, 0.55, 0.3], [1.0, 0.35, 0.2], [0.6, 0.75, 1.0]];
+  rows.forEach((t, k) => {
+    blit("seal_barrier", 16, 16 + k * 80, [256, 64], t);
+    blit("seal_crumble", 16 + 256 + 16, 16 + k * 80, [256, 64], t);
+  });
+  writePNG(OUT.replace(/(.png)?$/i, "").replace(/-preview$/, "") + "-seal.png");
+}

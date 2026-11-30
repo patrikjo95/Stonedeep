@@ -847,3 +847,138 @@ function makeExplosion() {
 }
 
 makeLandmine(); makeDynamite(); makeExplosion();
+
+// Lift cage, 32x32 (128x128 file), full colour (not tinted). Rope runs from the top edge
+// (x=15..16) down to the cage; the cage body spans x=6..25, y=6..30 with 1px outline.
+function makeLiftCage() {
+  const img = new Img(32, 32);
+  const W = [[176, 124, 72], [138, 92, 50], [92, 60, 32]];   // wood hi/mid/lo
+  const I = [[150, 150, 158], [104, 104, 112], [64, 64, 72]]; // iron hi/mid/lo
+  const R = [[214, 186, 130], [168, 138, 88]];               // rope
+  const fill = (x0, y0, x1, y1, f) => { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) img.set(x, y, ...f(x, y)); };
+  // rope (twisted) and shackle
+  fill(15, 0, 16, 3, (x, y) => R[(x + y) & 1]);
+  fill(14, 4, 17, 4, (x) => (x === 14 ? I[0] : I[1])); fill(14, 5, 14, 5, () => I[1]); fill(17, 5, 17, 5, () => I[2]);
+  // side chains from shackle down to beam corners
+  for (let k = 0; k < 6; k++) { img.set(13 - k, 5 + Math.floor(k / 6), ...I[k & 1 ? 2 : 0]); img.set(18 + k, 5, ...I[k & 1 ? 2 : 1]); }
+  // top beam and floor (wood planks, lit top edge)
+  fill(6, 6, 25, 8, (x, y) => (y === 6 ? W[0] : y === 8 ? W[2] : (x % 7 === 3 ? W[2] : W[1])));
+  fill(6, 27, 25, 30, (x, y) => (y === 27 ? W[0] : y === 30 ? W[2] : (x % 5 === 0 ? W[2] : W[1])));
+  // middle rail
+  fill(7, 17, 24, 18, (x, y) => (y === 17 ? W[0] : W[2]));
+  // iron corner posts (lit on the left side)
+  fill(6, 9, 7, 26, (x) => (x === 6 ? I[0] : I[1]));
+  fill(24, 9, 25, 26, (x) => (x === 24 ? I[1] : I[2]));
+  // thin iron bars
+  for (const bx of [11, 15, 16, 20]) fill(bx, 9, bx, 26, (x, y) => (y === 17 || y === 18 ? W[2] : x === 16 ? I[2] : I[1]));
+  // rivets on beams
+  for (const [x, y] of [[7, 7], [24, 7], [7, 28], [24, 28], [15, 7], [16, 28]]) img.set(x, y, 200, 200, 210);
+  img.outline(28, 20, 16);
+  save(img, "lift_cage");
+}
+
+// Lift icon, 16x16 (64x64 file): small cage on a rope with up/down arrows. Full colour.
+function makeLiftIcon() {
+  const img = new Img(16, 16);
+  charMap(img, [
+    ".......r........",
+    ".......R........",
+    ".......r........",
+    "...WWWWWWWWW....",
+    "...wiwiwiwiw....",
+    "...i.i.i.i.i.Y..",
+    "...i.i.i.i.iYYY.",
+    "...wwwwwwwww....",
+    "...i.i.i.i.i....",
+    "...i.i.i.i.iYYY.",
+    "...WWWWWWWWW.Y..",
+    "...dddddddddd...",
+  ].map((r) => r.slice(0, 16)), {
+    r: [168, 138, 88], R: [214, 186, 130], W: [176, 124, 72], w: [138, 92, 50], d: [92, 60, 32],
+    i: [130, 130, 140], Y: [255, 214, 90],
+  });
+  img.outline(24, 16, 12);
+  save(img, "lift_icon");
+}
+
+makeLiftCage(); makeLiftIcon();
+
+// ---------- Guardian Seal barrier (64x16 design -> 256x64 file), grayscale, tinted per Guardian ----------
+// A band of fitted rune-stones across the shaft with a round seal keystone in the middle.
+// seal_crumble is the same band broken apart (gaps, dropped/tilted blocks, falling chips).
+function sealBand(broken) {
+  setSeed(broken ? 9071 : 9070);
+  const img = new Img(64, 16);
+  // block layout: [x0, x1] per row; two courses (rows 3-8 and 9-13)
+  const courses = [
+    { y0: 3, y1: 8, cuts: [0, 9, 19, 27, 37, 45, 55, 64] },
+    { y0: 9, y1: 13, cuts: [0, 5, 14, 23, 41, 50, 59, 64] },
+  ];
+  const gone = broken ? new Set(["0:2", "1:5", "0:5", "1:1"]) : new Set();
+  const drop = broken ? { "0:1": 2, "0:6": 1, "1:6": 1, "0:0": 1, "1:2": 1 } : {};
+  courses.forEach((c, ci) => {
+    for (let b = 0; b + 1 < c.cuts.length; b++) {
+      const key = ci + ":" + b;
+      if (gone.has(key)) continue;
+      const x0 = c.cuts[b] + (b ? 1 : 0), x1 = c.cuts[b + 1] - 1, dy = drop[key] || 0;
+      for (let y = c.y0; y <= c.y1; y++) for (let x = x0; x <= x1; x++) {
+        const cornerCut = broken && ((x === x0 || x === x1) && (y === c.y0 || y === c.y1)) && rnd() < 0.7;
+        if (cornerCut) continue;
+        let v = 168 + Math.floor(rnd() * 14);
+        if (y === c.y0 || x === x0) v = 222;          // lit top/left edge
+        else if (y === c.y1 || x === x1) v = 112;     // shaded bottom/right
+        img.gray(x, y + dy, v);
+      }
+      // carved rune on some blocks: short dark strokes with a lit lip under them
+      if ((b + ci) % 2 === 0 && x1 - x0 > 5) {
+        const mx = (x0 + x1) >> 1, my = ((c.y0 + c.y1) >> 1) + dy;
+        const shapes = [[[0, -1], [0, 0], [0, 1], [-1, -1], [1, 1]], [[-1, 0], [0, 0], [1, 0], [0, -1], [0, 1]],
+          [[-1, -1], [0, 0], [1, 1], [1, -1], [-1, 1]], [[-1, 1], [0, 0], [1, -1], [0, 1]]];
+        for (const [px, py] of shapes[(b * 3 + ci) % shapes.length]) {
+          img.gray(mx + px, my + py, 70);
+          if (img.a(mx + px + 1, my + py + 1) && !shapes[0].includes(0)) img.gray(mx + px + 1, my + py + 1, 205);
+        }
+      }
+      if (broken) { // cracks across the remaining blocks
+        let x = x0 + 1 + Math.floor(rnd() * Math.max(1, x1 - x0 - 2)), y = c.y0 + dy;
+        while (y <= c.y1 + dy) { img.gray(x, y, 60); x += rnd() < 0.5 ? 1 : -1; y++; }
+      }
+    }
+  });
+  // round seal keystone in the middle (x 26..37, y 1..14)
+  const cx = 31.5, cy = 7.5;
+  const keyOff = broken ? 2 : 0;
+  for (let y = 0; y < 16; y++) for (let x = 24; x < 40; x++) {
+    const d = Math.hypot(x - cx, (y - cy) * 1.05);
+    if (d > 6.9) continue;
+    if (broken && x > 31 && x < 34 && y > 1) continue; // split down the middle
+    const side = broken ? (x < 32 ? -keyOff : keyOff) : 0;
+    const yy = y + (broken && x >= 32 ? 1 : 0);
+    let v = 196;
+    if (d > 5.9) v = (x - cx) + (y - cy) < 0 ? 236 : 120;        // rim, lit top-left
+    else if (d > 4.6) v = 150;                                     // ring groove
+    else v = 206 - Math.round((x - cx + y - cy) * 3);
+    img.gray(x + side, yy, v);
+  }
+  // seal sigil: an eye/diamond carved in the keystone (whole only, plus halves when broken)
+  const sig = [[0, -3], [-1, -2], [1, -2], [-2, -1], [2, -1], [-3, 0], [3, 0], [-2, 1], [2, 1], [-1, 2], [1, 2], [0, 3], [0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]];
+  for (const [px, py] of sig) {
+    let x = 32 + px, y = 8 + py;
+    if (broken) { if (x >= 32 && x <= 33) continue; x += x < 32 ? -keyOff : keyOff; y += x >= 32 ? 1 : 0; }
+    img.gray(x - 0.5, y, 64);
+    if (!img.a(x + 0.5, y + 1) || true) img.gray(x + 0.5, y + 1, img.a(x + 0.5, y + 1) ? 214 : 0, img.a(x + 0.5, y + 1));
+  }
+  if (broken) { // falling chips and dust below/around
+    for (let i = 0; i < 16; i++) {
+      const x = 2 + Math.floor(rnd() * 60), y = 12 + Math.floor(rnd() * 4);
+      if (img.a(x, y)) continue;
+      img.gray(x, y, 140 + Math.floor(rnd() * 60));
+      if (rnd() < 0.4) img.gray(x + 1, y, 110);
+    }
+    for (let i = 0; i < 6; i++) img.gray(20 + Math.floor(rnd() * 24), Math.floor(rnd() * 2), 180);
+  }
+  img.outline(34, 34, 34);
+  return img;
+}
+save(sealBand(false), "seal_barrier");
+save(sealBand(true), "seal_crumble");

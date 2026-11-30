@@ -53,8 +53,13 @@ local T = {
     -- The drill is the engine, the pick the boost - but Guardians need you: the drill (and the
     -- Explosive Sheep, which is drill-seconds) only does gDrillFrac to them, your own clicks
     -- (and their Dynamite) do gClickMult. Guardian's Bane is built in; the Dragonling doesn't get it.
-    gDrillFrac = 0.10, gClickMult = 2.0, -- 2.5 in the design; 2.0 after tools/sim.js (Guardians fell too fast)
-    endlessGrowth = 1e5, endlessRegen = 0.02, -- endless HP per block x1e5 per Guardian (guardian rework, tools/sim.js)
+    gDrillFrac = 0.30, gClickMult = 0.7, -- with the Guardian Seals (idle-depth.md): drill 0.10 -> 0.30, clicks 2.0 -> 0.7 (tools/sim.js)
+    -- Guardian Seals (idle-depth.md)
+    seal = true,                         -- the frontier stops at 25n while Guardian n is unbeaten
+    gAutoWait = 120,                     -- s between auto-summons after a hopeless try
+    gAutoHopeless = 0.5,                 -- "hopeless" = the last try's damage/heal ratio below this
+    gLogMin = 0.05,                      -- an auto try is reported in chat (window closed) if it took 5%+
+    endlessGrowth = 100, endlessRegen = 0.02, -- endless HP x100 per Guardian (seals; 1.6 let clickers chain endless kills, shards/h +150%)
     -- Talents
     respecMaxDepth = 24,
     loreReq = 30, loreBonus = 0.05,
@@ -95,6 +100,11 @@ local T = {
     mineCapBase = 2,                       -- stock cap = 2 + floor(l/2)
     mineOozeOre = 0.05,                    -- Ooze popped by a mine: ore x(1 + 0.05*l)
     mineGuardPct = 0.01, mineGuardPerLvl = 0.15, mineGuardCap = 0.15, -- per mine vs a Guardian: 1% max HP x(1 + 0.15*l), total cap 15%
+    -- The lift
+    liftRide = 1.0,             -- s, cosmetic cage ride (no mining during it)
+    hardGoingOn = false,        -- Hard Going is switched off (user decision after the idle sim); true brings it back
+    hgRef = 30, hgExp = 0.5,    -- 20 in the design; 30 after tools/sim.js (at 20 Guardians 6-7 fell >10% later). Hard Going: block ore x min(1, (hgRef / tB)^hgExp), tB = blockHP / liveDPS
+    hgWindow = 10,              -- s of click damage averaged into liveDPS
 }
 
 -- Classes: one is active at a time (db.class); only its talents work. Talents.lua fills
@@ -253,6 +263,10 @@ end
 -- blocks are also ~11x bigger than the last one's.) With permanent gadgets (bought with
 -- Gyrochronatoms, built up over many runs) the first kills of Hogger..Firelord were lowered again
 -- (sim, same pace): gadgets are weaker at a Guardian's first kill than the old per-run max.
+-- Guardian Seals (idle-depth.md) cut Hogger..Firelord by 2-6 orders of magnitude: gear is now
+-- earned at the seal, not by digging past it. Retuned with "CLICKS=0 BUY_EVERY=600 node
+-- tools/sim.js tune", Core Hound and Firelord set by hand from 20-run sims (idle: Hogger run 2,
+-- then a new Guardian every 2-3 runs; Firelord after 6).
 -- The sim keeps a copy of this table: keep them in sync.
 local GUARDIANS = {
     { name = "Timber Wolf",                 where = "Elwynn Forest",   sprite = "g_wolf",
@@ -262,22 +276,22 @@ local GUARDIANS = {
       hpBlocks = 40,      regen = 0.01, color = { 0.70, 0.50, 0.30 },
       tip = "You no take candle!" },
     { name = "Hogger",                      where = "Elwynn Forest",   sprite = "g_hogger",
-      hpBlocks = 3.0e6,   regen = 0.02, color = { 0.65, 0.35, 0.20 },
+      hpBlocks = 1.1e4,   regen = 0.02, color = { 0.65, 0.35, 0.20 },
       tip = "The Riverpaw chieftain has claimed the iron seam." },
     { name = "Stonesplinter Skullthumper",  short = "Skullthumper", where = "Loch Modan",      sprite = "g_trogg",
-      hpBlocks = 2.0e8,   regen = 0.02, color = { 0.55, 0.60, 0.70 },
+      hpBlocks = 8.2e4,   regen = 0.02, color = { 0.55, 0.60, 0.70 },
       tip = "Troggs boil up from below wherever dwarves dig too deep." },
     { name = "Greater Rock Elemental",      short = "Rock Elemental", where = "Badlands",        sprite = "g_rockele",
-      hpBlocks = 1.0e10,  regen = 0.02, color = { 0.60, 0.52, 0.42 },
+      hpBlocks = 2.0e5,   regen = 0.02, color = { 0.60, 0.52, 0.42 },
       tip = "The thorium seam has a will of its own." },
     { name = "Dark Iron Taskmaster",        short = "Taskmaster", where = "Searing Gorge",   sprite = "g_taskmaster",
-      hpBlocks = 1.5e11,  regen = 0.02, color = { 0.45, 0.40, 0.42 },
+      hpBlocks = 9.3e5,   regen = 0.02, color = { 0.45, 0.40, 0.42 },
       tip = "Thaurissan's overseers don't share their thorium." },
     { name = "Core Hound",                  where = "Molten Core",     sprite = "g_corehound",
-      hpBlocks = 1.0e12,  regen = 0.02, color = { 0.80, 0.30, 0.15 },
+      hpBlocks = 1.5e6,   regen = 0.02, color = { 0.80, 0.30, 0.15 },
       tip = "Two heads, one appetite. Dark Iron runs hot down here." },
     { name = "Firelord",                    where = "Molten Core",     sprite = "g_firelord",
-      hpBlocks = 7.0e12,  regen = 0.02, color = { 1.00, 0.55, 0.15 },
+      hpBlocks = 4.0e6,   regen = 0.02, color = { 1.00, 0.55, 0.15 },
       tip = "Living flame guards the Elementium." },
 }
 -- Past the last Guardian these cycle. hpBlocks = last hpBlocks * T.endlessGrowth^(n - #GUARDIANS),
@@ -346,7 +360,9 @@ end
 -- Gadget level (permanent, db.gadgets; 0 until bought).
 local function gl(key) return db.gadgets[key] or 0 end
 
-local function blockHP(d) return T.hpBase * T.hpGrowth ^ (d - 1) end
+-- HP is clamped to a finite max: endless depths would otherwise overflow to inf (and inf - inf = NaN).
+local HP_MAX = 1e300
+local function blockHP(d) return min(HP_MAX, T.hpBase * T.hpGrowth ^ (d - 1)) end
 
 local function guardianKills(n)
     local g = db.guardians[n]
@@ -568,10 +584,10 @@ function G.pct0(x) return ("%d%%"):format(floor(x * 100 + 0.5)) end
 -- the client knows it. Listed in the order a typical run unlocks them.
 local UPGRADES = {
     { key = "pick", name = "Pick", material = "Pick", icon = "Interface\\Icons\\Trade_Mining", base = 15, growth = 1.13,
-      tip = ("Increases damage per click: a boost on top of the drill, and what beats Guardians (your clicks hit them x%.3g). Every 10 levels it's reforged from a better metal and its damage doubles."):format(T.gClickMult),
+      tip = ("Increases damage per click: a boost on top of the drill. Against Guardians your clicks hit for %d%% (the drill %d%%). Every 10 levels it's reforged from a better metal and its damage doubles."):format(floor(T.gClickMult * 100 + 0.5), floor(T.gDrillFrac * 100 + 0.5)),
       info = function(l) return ("Click: %s -> %s"):format(fmt(clickDamage(l)), fmt(clickDamage(l + 1))) end },
     { key = "drill", name = "Drill", material = "Drill", icon = "Interface\\Icons\\Trade_Engineering", base = 12, growth = 1.12,
-      tip = ("Your main digger: mines automatically, even while the window is closed. Guardians resist it (%d%% damage) - they need your pick. Every 10 levels it's rebuilt from a better metal and its speed doubles."):format(floor(T.gDrillFrac * 100 + 0.5)),
+      tip = ("Your main digger: mines automatically, even while the window is closed. Guardians resist it (%d%% damage, more while you travel); clicking helps. Every 10 levels it's rebuilt from a better metal and its speed doubles."):format(floor(T.gDrillFrac * 100 + 0.5)),
       info = function(l) return ("Drill: %s/s -> %s/s"):format(fmt(drillDPS(l)), fmt(drillDPS(l + 1))) end },
     { key = "crit", name = "Lucky Strikes", icon = "Interface\\Icons\\Ability_BackStab", base = 100, growth = 1.6, max = 25,
       tip = "Chance for a click to deal a critical hit (triple damage, more with Lethality).",
@@ -735,6 +751,78 @@ local R = { grenadePause = 0, grenadeAcc = 0, sheepAcc = 0, sheepFuse = nil, dra
             recklessT = 0, recklessLast = -1000, igniteLeft = 0, igniteT = 0 }
 local function fx(kind, ...) if onGadgetFx then onGadgetFx(kind, ...) end end
 
+--------------------------------------------------------------------
+-- The lift. db.depth stays the frontier (the deepest working depth this run); db.liftAt is the
+-- depth you're parked at (nil = at the frontier). Blocks, their ore and the scene use
+-- workDepth(); Guardians, Tributes, Resurface, respec and shards keep using the frontier.
+--------------------------------------------------------------------
+function G.workDepth() return db.liftAt or db.depth end
+function G.parked() return db.liftAt ~= nil end
+-- Stops: every 25n above the frontier this run has passed (Guardian kills don't matter), lowest
+-- first. 25n == db.depth is the frontier itself, so it isn't listed twice.
+function G.liftStops()
+    local stops = {}
+    for d = T.tierSize, db.depth - 1, T.tierSize do
+        stops[#stops + 1] = d
+    end
+    return stops
+end
+function G.isStop(d)
+    return type(d) == "number" and d % T.tierSize == 0 and d >= T.tierSize and d < db.depth
+end
+-- Guardian Seals: the frontier stops at 25n while Guardian n has never been slain. sealGrace
+-- (old saves already past their seal) turns it off until the next Resurface.
+function G.sealDepth() return G.nextGuardian() * T.tierSize end
+function G.atSeal() return T.seal and not db.sealGrace and db.depth >= G.sealDepth() end
+-- Blocks here don't move the frontier: parked at a stop, or working the seal face.
+function G.held() return db.liftAt ~= nil or G.atSeal() end
+-- A held block broke: count it toward the next Ooze vein.
+function G.heldBreak(kind)
+    db.liftBlocks = db.liftBlocks + 1
+    if kind == "ooze" then db.oozeOwed = false end
+    if db.liftBlocks % T.oozeEvery == 0 then db.oozeOwed = true end
+end
+-- Leftover damage at the seal paid as whole seal blocks (normal blocks at the seal depth).
+function G.sealOverflow(amount)
+    local d = db.depth
+    local blocks = floor(amount / blockHP(d))
+    if blocks < 1 or blocks ~= blocks then return end
+    G.payBlocks(d, blocks)
+    local before = db.liftBlocks
+    db.liftBlocks = before + blocks
+    if floor(db.liftBlocks / T.oozeEvery) > floor(before / T.oozeEvery) then db.oozeOwed = true end
+end
+G.autoWait = 0 -- seconds until Auto-Summon may call the sealing Guardian again (session only)
+-- Seconds until Auto-Summon calls the sealing Guardian (nil when it wouldn't: off, parked, not at the seal).
+function G.autoLeft()
+    if not db.autoSummon or db.liftAt or not G.atSeal() or db.kind == "guardian" then return nil end
+    return max(G.autoWait, G.regroupLeft())
+end
+G.rideT = 0 -- seconds left of the cosmetic cage ride (no damage lands during it)
+
+-- Click-side damage (clicks, Dynamite, Sheep, Dragonling, Ignite) over the last hgWindow seconds,
+-- in 1-second buckets. The drill is added separately (it's steady).
+G.hgDmg, G.hgSec = {}, 0
+for i = 1, T.hgWindow do G.hgDmg[i] = 0 end
+function G.hgRoll()
+    local s = floor(clock)
+    if s ~= G.hgSec then
+        for k = 0, min(s - G.hgSec, T.hgWindow) - 1 do G.hgDmg[(s - k) % T.hgWindow + 1] = 0 end
+        G.hgSec = s
+    end
+    return s % T.hgWindow + 1
+end
+function G.hgAdd(x)
+    local i = G.hgRoll()
+    G.hgDmg[i] = G.hgDmg[i] + x
+end
+function G.clickDPS()
+    G.hgRoll()
+    local t = 0
+    for i = 1, T.hgWindow do t = t + G.hgDmg[i] end
+    return t / T.hgWindow
+end
+
 -- Guardian n belongs to depth n * tierSize. Endless ones are built (and cached) on demand.
 local guardianCache = {}
 local function guardianInfo(n)
@@ -747,7 +835,7 @@ local function guardianInfo(n)
         local e = ENDLESS_GUARDIANS[(n - #GUARDIANS - 1) % #ENDLESS_GUARDIANS + 1]
         g = { name = e.name, label = ("%s (Depth %d)"):format(e.name, n * T.tierSize),
               where = "The endless deep", sprite = e.sprite, color = e.color, tint = e.tint,
-              hpBlocks = GUARDIANS[#GUARDIANS].hpBlocks * T.endlessGrowth ^ (n - #GUARDIANS),
+              hpBlocks = min(HP_MAX, GUARDIANS[#GUARDIANS].hpBlocks * T.endlessGrowth ^ (n - #GUARDIANS)),
               regen = T.endlessRegen, tip = "Something older than the Firelord stirs below the Elementium." }
     end
     guardianCache[n] = g
@@ -756,7 +844,7 @@ end
 local function currentGuardian()
     if db.kind == "guardian" and db.guardian then return guardianInfo(db.guardian), db.guardian end
 end
-local function guardianHP(n) return blockHP(n * T.tierSize) * guardianInfo(n).hpBlocks end
+local function guardianHP(n) return min(HP_MAX, blockHP(n * T.tierSize) * guardianInfo(n).hpBlocks) end
 -- Seconds an encounter with Guardian n lasts (Miner's Lantern and Bestial Wrath add to it),
 -- and the Lantern's part of it.
 function G.lanternBonus() return T.lanternTime * gl("lantern") end
@@ -772,7 +860,7 @@ end
 -- depth you summoned it at (its rubble and Cold Blood/Survey ore too).
 local function fightDepth()
     if db.kind == "guardian" and db.guardian then return db.guardian * T.tierSize end
-    return db.depth
+    return G.workDepth()
 end
 -- Healing per second right now (nothing during a Thunder Clap or grenade pause). Guardians
 -- don't tire: the encounter timer bounds the fight instead.
@@ -826,12 +914,18 @@ local function fightRates()
 end
 
 local function newBlock()
-    local d = db.depth
+    local d = G.workDepth()
     local layer = layerFor(d)
     local kind, hp = "normal", blockHP(d)
     -- Guardians never appear here any more: they are summoned (G.summon).
     db.guardian, db.gem, db.stash = nil, nil, nil
-    if d % T.oozeEvery == 0 then kind, hp = "ooze", hp * T.oozeHP
+    -- Parked or at a seal, depth never changes, so the depth rule would make every block at
+    -- 50/100/150 Ooze: every 10th block broken there owes an Ooze vein instead (db.oozeOwed, a
+    -- flag rather than a count, so riding the lift back and forth can neither dodge nor reroll it).
+    local ooze
+    if G.held() then ooze = db.oozeOwed == true
+    else ooze = d % T.oozeEvery == 0 end
+    if ooze then kind, hp = "ooze", hp * T.oozeHP
     elseif layer.rare and random() < rareChance() then kind, hp = "rare", hp * T.rareHP
     elseif random() < gemChance() then kind = "gem"; db.gem = layer.gems[random(#layer.gems)] end
     db.kind, db.maxHP, db.hp = kind, hp, hp
@@ -853,6 +947,23 @@ local function blockReward(d, kind)
     elseif kind == "gem" then r = r * (T.gemOre + 25 * tr("deepPockets")) end
     return r
 end
+-- Hard Going: deep rock your damage can't keep up with pays less block ore. tB = seconds a
+-- normal block at depth d takes; past hgRef the ore shrinks. dps = nil: the live rate (drill with
+-- the travel bonus + the last hgWindow s of clicks and blasts). Not applied to damage, Guardian
+-- ore, rubble or Tributes. The tooltip uses the same functions, so it can't disagree.
+function G.liveDPS() return drillDPS() * travelMult() + G.clickDPS() end
+function G.hardGoing(d, dps)
+    if not T.hardGoingOn then return 1 end
+    dps = dps or G.liveDPS()
+    if dps <= 0 then return 1 end
+    local tB = blockHP(d) / dps
+    return min(1, (T.hgRef / tB) ^ T.hgExp)
+end
+-- Expected ore per second from normal blocks at depth d.
+function G.oreRate(d, dps)
+    dps = dps or G.liveDPS()
+    return dps / blockHP(d) * blockReward(d, "normal") * G.hardGoing(d, dps)
+end
 local function killOre(d)
     return (T.gOreBlocks + 50 * tr("bounty")) * blockReward(d, "normal") * (1 + 0.40 * tr("trophyHunter"))
 end
@@ -865,7 +976,7 @@ local function blockXPFor(d, kind) return blockXP(d) * (XP_KIND[kind] or 1) * (1
 local function blockLook()
     local g = currentGuardian()
     if g then return "|cffff5050" .. g.label .. "|r", SKULL end
-    local layer, extra = layerFor(db.depth)
+    local layer, extra = layerFor(G.workDepth())
     local vein = layer.vein .. (extra > 0 and (" +" .. extra) or "")
     if db.kind == "gem" and db.gem then
         return "|cff00ffccGem Pocket:|r " .. GEMS[db.gem].name, itemIcon(db.gem, GEM_FALLBACK_ICON)
@@ -879,7 +990,7 @@ end
 
 -- Colors and kind of the current block, for the animated scene.
 local function sceneLook()
-    local layer = layerFor(db.depth)
+    local layer = layerFor(G.workDepth())
     local oreKey = (db.kind == "rare" and layer.rare) and layer.rare.ore or layer.ore
     local gem = db.gem and GEMS[db.gem]
     local g = currentGuardian()
@@ -920,6 +1031,11 @@ local function addXP(x)
         if onLevelUp then onLevelUp(after) end
         checkUnlocks(true)
     end
+end
+-- n normal blocks at depth d paid at once (seal overflow): their ore, and their XP unless parked.
+function G.payBlocks(d, n)
+    addOre(n * blockReward(d, "normal") * G.hardGoing(d))
+    if not db.liftAt then addXP(n * blockXPFor(d, "normal")) end
 end
 
 --------------------------------------------------------------------
@@ -995,8 +1111,9 @@ function G.restoreStash()
     blockSerial = blockSerial + 1
 end
 
-function G.summon()
+function G.summon(auto)
     if not G.canSummon() then return end
+    if db.liftAt then G.liftTo(nil, true) end -- parked: ride down to the frontier first (no ride)
     local n = G.nextGuardian()
     db.stash = { kind = db.kind, hp = db.hp, maxHP = db.maxHP, gem = db.gem }
     local maxHP = guardianHP(n)
@@ -1004,6 +1121,7 @@ function G.summon()
     db.kind, db.guardian, db.gem, db.maxHP, db.hp = "guardian", n, nil, maxHP, frac * maxHP
     db.gFight = freshFight() -- mined = false: stocked Land Mines go off on the next tick
     db.gFight.best, db.gFight.mark = frac, frac
+    db.gFight.start, db.gFight.auto = frac, auto and true or nil
     db.gFight.rubble = min(T.gRubbleCap, tonumber(db.gRubble[n]) or 0) -- the cap is per Guardian per run
     db.summonSeen = n        -- stops the Summon button glowing
     R.grenadeAcc = 0
@@ -1023,11 +1141,66 @@ function G.endEncounter(timedOut)
     db.gHP[n] = frac
     db.gRubble[n] = db.gFight.rubble
     if timedOut then db.gRegroupUntil = { n = n, t = T.gRegroup } end
+    -- Auto-Summon waits: gAutoWait after a hopeless timeout (damage/heal < gAutoHopeless) or a
+    -- retreat (you chose to leave), otherwise only the regroup cooldown.
+    local fight = db.gFight
+    G.lastTry = { n = n, from = tonumber(fight.start) or 1, to = frac, auto = fight.auto }
+    if not timedOut or (g.regen > 0 and (fight.ratio or 0) < T.gAutoHopeless) then G.autoWait = T.gAutoWait else G.autoWait = 0 end
     G.restoreStash()
     return g, frac
 end
 -- Retreat: the Guardian leaves, keeping the HP you took off it. No cooldown.
 function G.retreat() return G.endEncounter(false) end
+
+-- Rides the lift to stop d (nil = the frontier). Returns true if it moved, or false and why.
+-- Riding up saves the frontier block exactly; riding down restores it. A parked block's
+-- progress is lost when you leave (that also stops save-scumming gem rolls).
+function G.liftTo(d, quiet)
+    if db.kind == "guardian" then return false, "Finish the fight or /dig retreat first." end
+    if d ~= nil and not G.isStop(d) then return false, ("Depth %s is not a lift stop."):format(tostring(d)) end
+    if d == db.liftAt then return false, d and ("You're already at depth %d."):format(d) or "You're already at the deepest depth." end
+    local from = G.workDepth()
+    if not db.liftAt then
+        db.frontierBlock = { kind = db.kind, hp = db.hp, maxHP = db.maxHP, gem = db.gem }
+    end
+    db.liftAt = d
+    R.igniteLeft, R.igniteT = 0, 0 -- no burn carries across the ride
+    if d then
+        newBlock()
+    else
+        G.restoreFrontier()
+    end
+    if quiet then
+        G.rideT = 0
+        if G.onRide then G.onRide(from, G.workDepth(), true) end
+    else
+        G.rideT = T.liftRide
+        if G.onRide then G.onRide(from, G.workDepth()) end
+    end
+    return true
+end
+-- Puts the saved frontier block back (or rolls a fresh one).
+function G.restoreFrontier()
+    local s = db.frontierBlock
+    db.frontierBlock = nil
+    local ok = type(s) == "table" and type(s.maxHP) == "number" and s.maxHP > 0 and s.maxHP < math.huge
+        and type(s.hp) == "number" and s.hp > 0 and s.hp <= s.maxHP
+        and (s.kind == "normal" or s.kind == "ooze" or s.kind == "rare" or s.kind == "gem")
+        and (s.kind ~= "gem" or GEMS[s.gem] ~= nil)
+    newBlock() -- resets the fight state and bumps the serial
+    if ok then db.kind, db.hp, db.maxHP, db.gem = s.kind, s.hp, s.maxHP, s.kind == "gem" and s.gem or nil end
+end
+-- Previous stop above where you are, and the next one below (nil = the frontier).
+function G.liftUpTarget()
+    local wd, best = G.workDepth(), nil
+    for _, d in ipairs(G.liftStops()) do if d < wd then best = d end end
+    return best
+end
+function G.liftDownTarget()
+    if not db.liftAt then return nil, false end
+    for _, d in ipairs(G.liftStops()) do if d > db.liftAt then return d, true end end
+    return nil, true
+end
 
 -- oreMul: extra ore (a Land Mine on an Ooze vein). how: nil, "mine" or "seaforium" (for the scene).
 local function breakBlock(oreMul, how)
@@ -1041,6 +1214,8 @@ local function breakBlock(oreMul, how)
         local rec = db.guardians[n]
         if not rec then rec = { kills = 0 }; db.guardians[n] = rec end
         local kill = { n = n, first = rec.kills == 0 }
+        -- Slain at its own seal: the shaft opens (checked before the kill moves the seal down).
+        local opens = kill.first and G.atSeal() and db.depth == gd
         rec.kills = rec.kills + 1
         if kill.first then
             kill.points = G.firstPoints(n)
@@ -1056,16 +1231,46 @@ local function breakBlock(oreMul, how)
         if type(db.gRegroupUntil) == "table" and db.gRegroupUntil.n == n then db.gRegroupUntil = nil end
         tinsert(db.runSlain, n)
         addOre(reward)
-        G.restoreStash()
+        if opens then
+            -- The seal breaks: the next block is the first one below it (the seal block is gone).
+            db.stash = nil
+            db.depth = gd + 1
+            db.best = max(db.best, db.depth)
+            db.runBest = max(db.runBest, db.depth)
+            db.liftBlocks, db.oozeOwed = 0, false
+            newBlock()
+            kill.sealBroken = true
+        else
+            G.restoreStash()
+        end
+        G.autoWait = 0
         if onBreak then onBreak(reward, kind, kill, how) end
         checkUnlocks(true)
         return
     end
-    local reward = blockReward(d, kind) * (oreMul or 1)
-    addXP(blockXPFor(d, kind))
+    if db.liftAt then d = db.liftAt end
+    local reward = blockReward(d, kind) * (oreMul or 1) * G.hardGoing(d)
     -- Gems are collected from now on even before the Jeweler's Satchel is learned.
     if kind == "gem" and db.gem then db.gemsFound[db.gem] = true end
+    if db.liftAt then
+        -- Parked: the lift holds you at the stop. No XP, no depth, no Tributes, no summon news.
+        addOre(reward)
+        G.heldBreak(kind)
+        newBlock()
+        if onBreak then onBreak(reward, kind, nil, how) end
+        if how ~= "seaforium" and random() < G.seaforiumChance() then breakBlock(nil, "seaforium") end
+        return
+    end
+    addXP(blockXPFor(d, kind))
     addOre(reward)
+    if G.atSeal() then
+        -- Working the seal face: full ore and XP, but the frontier stays. No Seaforium chain.
+        G.heldBreak(kind)
+        newBlock()
+        if onBreak then onBreak(reward, kind, nil, how) end
+        checkUnlocks(true)
+        return "seal"
+    end
     db.depth = d + 1
     db.best = max(db.best, db.depth)
     db.runBest = max(db.runBest, db.depth)
@@ -1116,6 +1321,8 @@ end
 -- gMod scales the hit only against a Guardian (T.gClickMult for your clicks, T.gDrillFrac
 -- for the drill and Sheep); overkill that carries into the next block is unscaled again.
 local function dealDamage(amount, source, maxBreaks, gMod)
+    if G.rideT > 0 then return 0 end -- in the lift cage: nothing lands, nothing carries over
+    if source ~= "drill" and amount > 0 then G.hgAdd(amount) end -- live click DPS for Hard Going
     maxBreaks = maxBreaks or 25
     local breaks = 0
     while amount > 0 and breaks < maxBreaks do
@@ -1130,9 +1337,16 @@ local function dealDamage(amount, source, maxBreaks, gMod)
         if dmg >= db.hp then
             amount = amount - db.hp / mult
             if guardian then guardianHit(db.hp) end
-            breakBlock()
+            local at = breakBlock()
             breaks = breaks + 1
             if guardian and source == "blast" then amount = 0 end
+            if at == "seal" then
+                -- Overkill doesn't carry past the seal, but it isn't wasted either: whole blocks'
+                -- worth of it are paid as seal blocks (ore and XP, like breaking them one by one),
+                -- so a big hit or a low frame rate doesn't cap income at the seal.
+                G.sealOverflow(amount)
+                amount = 0
+            end
             -- Sweeping Strikes: a click's overkill hits the next block harder.
             if source == "click" then amount = amount * (1 + T.sweepingCarry * tr("sweeping")) end
         else
@@ -1275,6 +1489,10 @@ local function updateGadgets(dt)
         end
     else
         db.mineTimer = 0
+    end
+    if G.rideT > 0 then -- in the lift cage: Sheep, Dragonling, grenades and burns wait too
+        if R.recklessT > 0 then R.recklessT = R.recklessT - dt end
+        return
     end
     useMines()
     -- Explosive Sheep: it walks in for a moment, then goes off
@@ -1432,6 +1650,8 @@ local function resurface()
     db.runZones, db.runSlain, db.runKills = {}, {}, 0
     db.gHP, db.gRubble, db.gRegroupUntil = {}, {}, nil -- every Guardian back to full
     db.unlocked, db.mines, db.mineTimer = {}, 0, 0
+    db.liftAt, db.frontierBlock, db.liftBlocks, G.rideT = nil, nil, 0, 0 -- back on the surface, no lift
+    db.oozeOwed, db.sealGrace, G.autoWait = false, false, 0 -- the seals apply from this expedition on
     slamCharge, rhythmStacks, slamPause, deepWoundsT = 0, 0, 0, 0
     R.grenadePause, R.grenadeAcc, R.sheepAcc, R.sheepFuse, R.dragonAcc = 0, 0, 0, nil, 0
     R.recklessT, R.igniteLeft, R.igniteT = 0, 0, 0
@@ -1627,7 +1847,7 @@ bar:SetScript("OnEnter", function(self)
     GameTooltip:AddLine(("Slayer's Momentum +%d%% damage and ore until you Resurface"):format(floor(T.momentum * 100 + 0.5)),
         0.4, 0.8, 1, true)
     GameTooltip:AddLine(" ")
-    GameTooltip:AddDoubleLine("Your clicks", ("x%.3g vs Guardians"):format(T.gClickMult), 1, 1, 1, 0.4, 1, 0.4)
+    GameTooltip:AddDoubleLine("Your clicks", ("%d%% vs Guardians"):format(floor(T.gClickMult * 100 + 0.5)), 1, 1, 1, 0.4, 1, 0.4)
     GameTooltip:AddDoubleLine("Drill and Sheep", ("%d%% vs Guardians - click to fight!"):format(floor(T.gDrillFrac * 100 + 0.5)),
         1, 1, 1, 1, 0.4, 0.4)
     GameTooltip:AddLine("Out-damage its healing before time runs out. When time is up it withdraws, but keeps the HP you took off it until you Resurface (no healing in between). Retreat any time; the HP is kept too. Hitting it also turns up some ore (rubble).",
@@ -1970,6 +2190,7 @@ end
 local summonBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
 summonBtn:SetSize(96, 26)
 summonBtn:SetMotionScriptsWhileDisabled(true)
+summonBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp") -- right-click: Auto-Summon on/off
 
 -- Places the shown action-bar buttons side by side across the window's 300 px.
 local function layoutBar()
@@ -2004,6 +2225,19 @@ summonBtn:SetScript("OnEnter", function(self)
         GameTooltip:AddLine(("Reach depth %d to summon it."):format(G.summonDepth(n)), 1, 0.3, 0.3)
     elseif G.regroupLeft(n) > 0 then
         GameTooltip:AddLine(("Regrouping: back in %d s."):format(math.ceil(G.regroupLeft(n))), 1, 0.3, 0.3)
+    elseif G.parked() then
+        GameTooltip:AddLine(("Rides you to depth %d and summons."):format(db.depth), 0.4, 0.8, 1)
+    end
+    if T.seal then
+        local auto = G.autoLeft()
+        GameTooltip:AddDoubleLine("Auto-Summon", db.autoSummon and "on" or "off", 1, 1, 1,
+            db.autoSummon and 0.2 or 1, db.autoSummon and 1 or 0.3, db.autoSummon and 0.2 or 0.3)
+        if auto and auto > 0 then
+            GameTooltip:AddLine(("Auto in %s%s"):format(G.clockText(math.ceil(auto)),
+                G.autoWait > T.gRegroup and " - you need more power" or ""), 1, 0.82, 0)
+        end
+        GameTooltip:AddLine("At its seal it is called automatically whenever it's ready (never while you're logged out). Right-click: Auto-Summon on/off.",
+            0.6, 0.6, 0.6, true)
     end
     GameTooltip:AddLine(" ")
     GameTooltip:AddDoubleLine("HP", fmt(guardianHP(n)), 1, 1, 1, 1, 1, 1)
@@ -2203,6 +2437,159 @@ end)
 end -- panel
 
 --------------------------------------------------------------------
+-- The lift: Up / Down arrows right of the depth line, and the depth tooltip
+--------------------------------------------------------------------
+-- Lift icon as inline text (art is 64x64 with the drawing in the top 13 of 16 rows: cropped).
+G.LIFT_ICON = "Interface\\AddOns\\" .. ADDON .. "\\media\\lift_icon"
+function G.liftIconText(size)
+    size = size or 14
+    return ("|T%s:%d:%d:0:0:64:64:0:64:0:52|t"):format(G.LIFT_ICON, floor(size * 13 / 16 + 0.5), size)
+end
+-- Rides and says why not. dir: "up", "down", "deep", or a depth.
+function G.doLift(dir)
+    local target
+    if dir == "up" then
+        target = G.liftUpTarget()
+        if not target then return false, "There's no stop above you." end
+    elseif dir == "down" then
+        local d, ok = G.liftDownTarget()
+        if not ok then return false, "You're already at the deepest depth." end
+        target = d
+    elseif dir == "deep" then
+        target = nil
+    else
+        target = dir
+    end
+    local ok, why = G.liftTo(target)
+    if ok then sound("IG_MAINMENU_OPTION_CHECKBOX_ON") end
+    if refresh then refresh() end
+    return ok, why
+end
+-- The stop list with expected ore/s (same functions as the game: G.oreRate / G.hardGoing).
+function G.liftTooltip(owner)
+    GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+    local wd = G.workDepth()
+    GameTooltip:AddLine(G.liftIconText(16) .. " " .. (G.parked() and ("Depth %d  (deepest %d)"):format(wd, db.depth)
+        or ("Depth %d"):format(wd)))
+    if G.atSeal() then
+        local g = guardianInfo(G.nextGuardian())
+        GameTooltip:AddLine(G.sealText() .. ("  (%d%% HP)"):format(floor(G.savedHP(G.nextGuardian()) * 100 + 0.5)))
+        GameTooltip:AddLine(("%s blocks the shaft. Beat it to dig deeper. Your drill hits it for %d%% (%d%% while flying), your clicks for %d%%.")
+            :format(g.name, floor(T.gDrillFrac * 100 + 0.5), floor(T.gDrillFrac * travelMultFor(TRAVEL_BY_KEY.taxi) * 100 + 0.5),
+                floor(T.gClickMult * 100 + 0.5)), 1, 1, 1, true)
+        GameTooltip:AddLine(" ")
+    end
+    local dps = G.liveDPS()
+    if T.hardGoingOn then
+        local hg = G.hardGoing(wd, dps)
+        if hg < 1 then
+            GameTooltip:AddLine(("Hard going - the rock fights back. Ore x%.2f"):format(hg), 1, 0.5, 0.3)
+        else
+            GameTooltip:AddLine("Good going: full ore here.", 0.4, 1, 0.4)
+        end
+        GameTooltip:AddLine(("A block pays less ore when your damage needs more than %d s to break it (now: %s s here)."):format(
+            T.hgRef, dps > 0 and fmt(blockHP(wd) / dps) or "-"), 0.6, 0.6, 0.6, true)
+    end
+    local stops = G.liftStops()
+    if #stops == 0 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("The lift opens once you pass depth 25. It stops every 25 depths you have passed this run.",
+            0.6, 0.6, 0.6, true)
+        GameTooltip:Show()
+        return
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddDoubleLine("Lift stops", "ore/s now", 1, 0.82, 0, 1, 0.82, 0)
+    local liftRows = {}
+    for _, d in ipairs(stops) do liftRows[#liftRows + 1] = d end
+    liftRows[#liftRows + 1] = db.depth
+    local best, bestRate = nil, -1
+    for _, d in ipairs(liftRows) do
+        local r = G.oreRate(d, dps)
+        if r > bestRate then best, bestRate = d, r end
+    end
+    for _, d in ipairs(liftRows) do
+        local here = d == wd
+        local name = (d == db.depth and "Deepest %d" or "Depth %d"):format(d)
+        local h = G.hardGoing(d, dps)
+        local right = fmt(G.oreRate(d, dps)) .. (h < 1 and ("  |cffff8050x%.2f|r"):format(h) or "")
+        local r, g, b = 1, 1, 1
+        if d == best then r, g, b = 0.2, 1, 0.2 end
+        GameTooltip:AddDoubleLine((here and "> " or "   ") .. name, right, r, g, b, r, g, b)
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Parked at a stop you mine that layer over and over: no depth, no XP, no Guardians or Tributes. Pushing deeper is still the only way forward.",
+        0.6, 0.6, 0.6, true)
+    GameTooltip:AddLine("Arrows: ride up / down a stop. Shift-click down: straight to the deepest.", 0.6, 0.6, 0.6, true)
+    GameTooltip:Show()
+end
+do -- (scoped: the main chunk is near the 200-locals limit)
+local function liftArrow(dir)
+    local b = CreateFrame("Button", nil, f)
+    b:SetSize(16, 16)
+    local base = "Interface\\Buttons\\UI-ScrollBar-Scroll" .. dir .. "Button-"
+    b:SetNormalTexture(base .. "Up")
+    b:SetPushedTexture(base .. "Down")
+    b:SetDisabledTexture(base .. "Disabled")
+    b:SetHighlightTexture(base .. "Highlight", "ADD")
+    b:SetMotionScriptsWhileDisabled(true)
+    b:SetScript("OnLeave", GameTooltip_Hide)
+    b:Hide()
+    return b
+end
+G.liftUpBtn = liftArrow("Up")
+G.liftUpBtn:SetPoint("LEFT", depthText, "RIGHT", 4, 0)
+G.liftDownBtn = liftArrow("Down")
+G.liftDownBtn:SetPoint("LEFT", G.liftUpBtn, "RIGHT", 0, 0)
+local function arrowTip(self, up)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(G.liftIconText(16) .. (up and " Lift up" or " Lift down"))
+    if db.kind == "guardian" then
+        GameTooltip:AddLine("Finish the fight or retreat first.", 1, 0.3, 0.3, true)
+    elseif up then
+        local d = G.liftUpTarget()
+        GameTooltip:AddLine(d and ("Ride up to depth %d."):format(d) or "No stop above you.", 1, 1, 1, true)
+    else
+        local d, ok = G.liftDownTarget()
+        if not ok then GameTooltip:AddLine("You're at the deepest depth.", 1, 1, 1, true)
+        else
+            GameTooltip:AddLine(d and ("Ride down to depth %d."):format(d) or ("Ride down to the deepest depth (%d)."):format(db.depth), 1, 1, 1, true)
+            GameTooltip:AddLine("Shift-click: straight to the deepest.", 0.6, 0.6, 0.6, true)
+        end
+    end
+    GameTooltip:Show()
+end
+G.liftUpBtn:SetScript("OnEnter", function(self) arrowTip(self, true) end)
+G.liftDownBtn:SetScript("OnEnter", function(self) arrowTip(self, false) end)
+G.liftUpBtn:SetScript("OnClick", function(self)
+    G.doLift("up")
+    if GameTooltip:IsOwned(self) then arrowTip(self, true) end
+end)
+G.liftDownBtn:SetScript("OnClick", function(self)
+    G.doLift(IsShiftKeyDown() and "deep" or "down")
+    if GameTooltip:IsOwned(self) then arrowTip(self, false) end
+end)
+-- Hover the depth line for the stop list.
+local hover = CreateFrame("Frame", nil, f)
+hover:SetPoint("TOPLEFT", depthText, "TOPLEFT", -4, 3)
+hover:SetPoint("BOTTOMRIGHT", depthText, "BOTTOMRIGHT", 4, -3)
+hover:EnableMouse(true)
+hover:SetScript("OnEnter", function(self) G.liftTooltip(self) end)
+hover:SetScript("OnLeave", GameTooltip_Hide)
+-- Called by refreshHeader.
+function G.refreshLift()
+    local any = #G.liftStops() > 0
+    local fighting = db.kind == "guardian"
+    G.liftUpBtn:SetShown(any)
+    G.liftDownBtn:SetShown(any)
+    if any then
+        G.liftUpBtn:SetEnabled(not fighting and G.liftUpTarget() ~= nil)
+        G.liftDownBtn:SetEnabled(not fighting and G.parked())
+    end
+end
+end -- lift
+
+--------------------------------------------------------------------
 -- Refresh
 --------------------------------------------------------------------
 local shownSerial -- which block the scene is currently drawing
@@ -2210,13 +2597,23 @@ do -- (scoped: the main chunk is near the 200-locals limit)
 
 local function refreshHeader()
     oreText:SetText(("|cffffd100%s|r ore"):format(fmt(db.ore)))
-    depthText:SetText(("Depth %d"):format(db.depth))
+    if G.parked() then
+        depthText:SetText(("Depth %d  |cff999999(deepest %d)|r"):format(db.liftAt, db.depth))
+    elseif G.atSeal() then
+        depthText:SetText(("Depth %d - %s"):format(db.depth, G.sealText()))
+    else
+        depthText:SetText(("Depth %d"):format(db.depth))
+    end
+    G.refreshLift()
     local expedition = ""
     if db.resurfaces > 0 then
         expedition = ("   |cff999999Expedition %d|r"):format(db.resurfaces + 1)
         title:SetText(("Stonedeep - Expedition %d"):format(db.resurfaces + 1))
     end
-    if db.shards > 0 then
+    if G.parked() then
+        -- The "Parked" tag takes the line under the depth (shards are on the Resurface panel).
+        shardText:SetText("|cff999999Parked - no XP, no Guardians|r")
+    elseif db.shards > 0 then
         shardText:SetText(("|cff66ccffCore Shards: %d  (+%d%%)|r%s")
             :format(db.shards, floor(db.shards * T.shardBonus * 100 + 0.5), expedition))
     else
@@ -2258,10 +2655,13 @@ local function refreshScene(mult)
     scene:SetDamage(db.hp / db.maxHP)
     scene:SetPick(materialFor(db.lv.pick).color)
     scene:SetDrill(db.lv.drill, materialFor(db.lv.drill).color, mult)
-    local layerNum = floor((db.depth - 1) / T.tierSize) + 1
+    local wd = G.workDepth()
+    local layerNum = floor((wd - 1) / T.tierSize) + 1
+    scene:SetLift(G.parked())
+    scene:SetSeal(not G.parked() and G.atSeal() and guardianInfo(G.nextGuardian()).color or nil)
     -- Slayer's Momentum shows here until the artist's skull pips exist.
     local kills = #db.runSlain
-    scene:SetLayerText(("Layer %d  -  %d/%d%s%s"):format(layerNum, (db.depth - 1) % T.tierSize + 1, T.tierSize,
+    scene:SetLayerText(("Layer %d  -  %d/%d%s%s"):format(layerNum, (wd - 1) % T.tierSize + 1, T.tierSize,
         g and "  |cffff5050Guardian|r" or "",
         kills > 0 and ("  |cff66ccffMomentum x%.2f|r"):format(momentumMult()) or ""))
     local L = levelFor(db.xp)
@@ -2374,14 +2774,27 @@ local function refreshButtons()
         setGlow(summonBtn, false)
     else
         -- Names the wall: the lowest unbeaten Guardian (the skull says "summon"; details in the tooltip).
-        local wall = guardianInfo(G.nextGuardian())
+        local n = G.nextGuardian()
+        local wall = guardianInfo(n)
         local regroup = G.regroupLeft()
-        if regroup > 0 and db.runBest >= G.summonDepth() then
+        local hp = G.savedHP(n) < 1 and (" %d%%"):format(floor(G.savedHP(n) * 100 + 0.5)) or ""
+        local auto = G.autoLeft()
+        if auto and auto > 0 then
+            summonBtn:SetText(("Auto %s%s"):format(G.clockText(math.ceil(auto)), hp))
+        elseif regroup > 0 and db.runBest >= G.summonDepth() then
             summonBtn:SetText(("Regrouping %ds"):format(math.ceil(regroup)))
+        elseif hp ~= "" then
+            -- 96 px: with the HP suffix the skull goes, and long names keep their last word
+            local name = wall.short or wall.name
+            if #name > 12 then name = name:match("(%S+)$") or name end
+            summonBtn:SetText(name .. hp)
         else
             summonBtn:SetText(("|T%s:14:14|t %s"):format(SKULL, wall.short or wall.name))
         end
-        summonBtn:SetEnabled(G.canSummon())
+        -- Always enabled so right-click (Auto-Summon on/off) works; a left-click that can't
+        -- summon does nothing, and the label is greyed out instead.
+        summonBtn:Enable()
+        summonBtn:GetFontString():SetTextColor(G.canSummon() and 1 or 0.5, G.canSummon() and 0.82 or 0.5, G.canSummon() and 0 or 0.5)
         setGlow(summonBtn, G.canSummon() and (db.summonSeen or 0) < G.nextGuardian())
     end
     layoutBar()
@@ -2434,6 +2847,7 @@ local function showHitExtras(hit, fromX)
 end
 
 rock:SetScript("OnClick", function()
+    if G.rideT > 0 then return end -- in the lift cage
     local hit = mineClick()
     scene:Swing(hit.crit)
     if hit.slam then
@@ -2538,6 +2952,21 @@ end)
 
 local function say(msg) print("|cff33ff99Stonedeep|r: " .. msg) end
 
+-- Auto-Summon on/off (right-click Summon, /dig autosummon).
+function G.toggleAuto()
+    db.autoSummon = not db.autoSummon
+    if not db.autoSummon then G.autoWait = 0 end
+    say("Auto-Summon at the seal is " .. (db.autoSummon and "ON" or "OFF"))
+    sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
+    refresh()
+end
+-- "|cffRRGGBBSealed by Hogger|r" for the sealing Guardian.
+function G.sealText()
+    local g = guardianInfo(G.nextGuardian())
+    local c = g.color
+    return ("|cff%02x%02x%02xSealed by %s|r"):format(floor(c[1] * 255), floor(c[2] * 255), floor(c[3] * 255), g.short or g.name)
+end
+
 -- Refund all gadgets (the button on the Gadgets tab).
 LW.refund:SetScript("OnClick", function(self)
     local back = G.refundGadgets()
@@ -2550,10 +2979,11 @@ LW.refund:SetScript("OnClick", function(self)
 end)
 
 -- Summon and Retreat (also /dig summon, /dig retreat). Return true if something happened.
-function G.doSummon()
-    local g = G.summon()
+-- auto = Auto-Summon at the seal: quiet (no raid-warning sound every try).
+function G.doSummon(auto)
+    local g = G.summon(auto)
     if not g then return false end
-    sound("RAID_WARNING", "IG_QUEST_LIST_OPEN")
+    if not auto then sound("RAID_WARNING", "IG_QUEST_LIST_OPEN") end
     if f:IsShown() then
         shownSerial = blockSerial
         scene:SetLook(sceneLook())
@@ -2568,12 +2998,19 @@ G.onWithdraw = function(g, frac, timedOut)
     local left = floor(frac * 100 + 0.5)
     local msg = timedOut and ("%s withdraws - %d%% HP left. It will be waiting."):format(g.name, left)
         or ("%s withdraws - %d%% HP left, kept until you Resurface."):format(g.name, left)
-    sound("IG_QUEST_LIST_CLOSE", "IG_MAINMENU_OPTION_CHECKBOX_OFF")
+    local try = G.lastTry
+    local auto = try and try.auto
+    if not auto then sound("IG_QUEST_LIST_CLOSE", "IG_MAINMENU_OPTION_CHECKBOX_OFF") end
     if f:IsShown() then
         scene:Break() -- placeholder until the artist's withdraw effect exists
         shownSerial = blockSerial
         scene:SetLook(sceneLook())
         scene:Banner(msg, 0.8, 0.8, 0.8)
+    elseif auto then
+        -- Closed window, auto try: a progress line only when it took a real bite (no spam).
+        if try.from - try.to >= T.gLogMin then
+            say(("%s: %d%% -> %d%% (auto)"):format(g.name, floor(try.from * 100 + 0.5), left))
+        end
     elseif timedOut then
         say(msg)
     end
@@ -2587,8 +3024,11 @@ function G.doRetreat()
 end
 -- Nothing is lost by retreating any more (the HP is kept), so there's no confirmation.
 function G.askRetreat() return G.doRetreat() end
-summonBtn:SetScript("OnClick", function(self)
-    if currentGuardian() then G.askRetreat() else G.doSummon() end
+summonBtn:SetScript("OnClick", function(self, button)
+    if button == "RightButton" then
+        G.toggleAuto()
+    elseif currentGuardian() then G.askRetreat()
+    elseif G.canSummon() then G.doSummon() end
     if GameTooltip:IsOwned(self) then self:GetScript("OnEnter")(self) end
 end)
 
@@ -2627,7 +3067,11 @@ onBreak = function(reward, kind, kill, how)
         shownSerial = blockSerial
         scene:SetLook(sceneLook())   -- ...then show the new block
         if kill then scene:Banner(killText, rgb(guardianInfo(kill.n).color)) end
-        local layer = layerFor(db.depth)
+        if kill and kill.sealBroken then
+            scene:SealBreak()
+            scene:Banner("The seal breaks - the shaft opens!", rgb(guardianInfo(kill.n).color))
+        end
+        local layer = layerFor(G.workDepth())
         if lastLayer and layer ~= lastLayer then
             scene:Banner("New layer: " .. layer.vein, unpack(ORES[layer.ore].color))
             scene:Celebrate(ORES[layer.ore].color)
@@ -2679,6 +3123,18 @@ G.onTribute = function(g, ore, trophy, gyros)
     end
 end
 
+-- The lift moved: the cage rides, the wall fades to the new layer. No "New layer" banner for it.
+G.onRide = function(from, to, quiet)
+    lastLayer = layerFor(to)
+    if quiet or not f:IsShown() then return end
+    local old = layerFor(from)
+    shownSerial = blockSerial
+    scene:SetLook(sceneLook())
+    scene:LiftRide(to < from, old.wall, T.liftRide)
+    scene:Banner(to == db.depth and not G.parked() and ("Down to the deepest: depth %d"):format(to)
+        or ("Lift: depth %d"):format(to), 0.85, 0.75, 0.5)
+end
+
 onRubbleCapped = function()
     popText("Rubble picked clean", 0.6, 0.6, 0.6)
 end
@@ -2725,6 +3181,7 @@ ticker:SetScript("OnUpdate", function(_, dt)
     clock = clock + dt
     db.runTime = db.runTime + dt
     updateTravel(dt)
+    if G.rideT > 0 then G.rideT = max(0, G.rideT - dt) end
     if slamPause > 0 then slamPause = slamPause - dt end
     if deepWoundsT > 0 then deepWoundsT = deepWoundsT - dt end
     if rhythmStacks > 0 and clock - lastClick > T.rhythmWindow then rhythmStacks = 0 end
@@ -2732,6 +3189,13 @@ ticker:SetScript("OnUpdate", function(_, dt)
     if dps > 0 then dealDamage(dps * travelMult() * dt, "drill", nil, T.gDrillFrac) end
     updateGadgets(dt)
     if db.kind == "guardian" then updateGuardian(dt) end
+    -- Auto-Summon: at the seal (not parked, no fight, not regrouping) the Guardian is called
+    -- again, even with the window closed. Never offline: this only runs while you're logged in.
+    if G.autoWait > 0 then G.autoWait = max(0, G.autoWait - dt) end
+    if db.autoSummon and db.kind ~= "guardian" and not db.liftAt and G.rideT <= 0 and G.autoWait <= 0
+        and G.atSeal() and G.canSummon() and G.doSummon then
+        G.doSummon(true)
+    end
     -- Regroup cooldown after a timeout
     local rg = db.gRegroupUntil
     if type(rg) == "table" then
@@ -2859,7 +3323,15 @@ mm:SetScript("OnEnter", function(self)
     GameTooltip:AddLine("Stonedeep")
     if db then
         GameTooltip:AddDoubleLine("Ore", fmt(db.ore), 1, 1, 1, 1, 0.82, 0)
-        GameTooltip:AddDoubleLine("Depth", tostring(db.depth), 1, 1, 1, 1, 1, 1)
+        if G.parked() then
+            GameTooltip:AddDoubleLine("Depth", ("%s %d (parked, deepest %d)"):format(G.liftIconText(14), db.liftAt, db.depth),
+                1, 1, 1, 1, 1, 1)
+        else
+            GameTooltip:AddDoubleLine("Depth", tostring(db.depth), 1, 1, 1, 1, 1, 1)
+        end
+        if G.atSeal() then
+            GameTooltip:AddLine(("%s (%d%%)"):format(G.sealText(), floor(G.savedHP(G.nextGuardian()) * 100 + 0.5)))
+        end
         if db.tp > 0 then GameTooltip:AddDoubleLine("Talent points", tostring(db.tp), 1, 1, 1, 0.2, 1, 0.2) end
         if db.gyrosEarned > 0 then
             GameTooltip:AddDoubleLine("Gyrochronatoms", ("%s  (%d earned)"):format(G.gyroText(db.gyros), db.gyrosEarned),
@@ -2908,12 +3380,37 @@ SlashCmdList["STONEDEEP"] = function(msg)
                 end
             end
         end
+    elseif msg == "lift" or msg:sub(1, 5) == "lift " then
+        local arg = strtrim(msg:sub(6))
+        if arg == "" then
+            local stops = G.liftStops()
+            if #stops == 0 then
+                say("the lift opens once you pass depth 25 this run.")
+            else
+                local list = {}
+                for _, d in ipairs(stops) do list[#list + 1] = d == db.liftAt and ("[" .. d .. "]") or tostring(d) end
+                list[#list + 1] = (G.parked() and "deepest " or "[deepest ") .. db.depth .. (G.parked() and "" or "]")
+                say(("lift stops: %s. You're at depth %d%s. /dig lift <depth>, up, down or deep.")
+                    :format(table.concat(list, ", "), G.workDepth(), G.parked() and " (parked)" or ""))
+            end
+        else
+            local target = (arg == "up" or arg == "down" or arg == "deep") and arg or tonumber(arg)
+            if not target then say("/dig lift [up | down | deep | <depth>]")
+            else
+                if target == db.depth then target = "deep" end -- the frontier is "deepest", not a stop
+                local ok, why = G.doLift(target)
+                if ok then say(("lift: depth %d%s."):format(G.workDepth(), G.parked() and " (parked - no XP, no Guardians)" or ""))
+                elseif why then say(why) end
+            end
+        end
+    elseif msg == "autosummon" then
+        G.toggleAuto()
     elseif msg == "retreat" then
         if not G.askRetreat() then say("no Guardian to retreat from.") end
     elseif msg == "wipe" then
         StaticPopup_Show("STONEDEEP_WIPE")
     elseif msg == "help" then
-        say("/dig - toggle window, /dig talents - talent window, /dig summon - summon the lowest unbeaten Guardian, /dig retreat - leave a Guardian fight (its lost HP is kept this run), /dig auto - auto-open on flight paths, /dig combat - hide in combat, /dig minimap - show/hide minimap button, /dig wipe - erase all progress")
+        say("/dig - toggle window, /dig talents - talent window, /dig summon - summon the lowest unbeaten Guardian, /dig retreat - leave a Guardian fight (its lost HP is kept this run), /dig lift [up|down|deep|<depth>] - ride the lift, /dig autosummon - Auto-Summon at a seal on/off, /dig auto - auto-open on flight paths, /dig combat - hide in combat, /dig minimap - show/hide minimap button, /dig wipe - erase all progress")
     else
         Stonedeep_Toggle()
     end
@@ -2932,6 +3429,8 @@ SV.DEFAULTS = {
     mines = 0, mineTimer = 0, uTab = 1, freeRespec = false,
     tpPending = 0, trophyPending = 0, trophies = 0, runTime = 0,
     gyros = 0, gyrosEarned = 0,
+    autoSummon = true, -- Auto-Summon at the seal (sealGrace stays nil until the load check)
+    liftBlocks = 0, -- blocks broken while parked (every 10th is Ooze); liftAt / frontierBlock default to nil
 }
 -- Saved tables every save needs (created empty, never shared between saves).
 SV.TABLE_FIELDS = { "talents", "guardians", "gemsFound", "runZones", "runSlain", "unlocked", "procs", "schematics",
@@ -3103,10 +3602,12 @@ function SV.offlineProgress()
     end
     if away <= 60 or dps <= 0 then return end
     local blocks = dps * eff / db.maxHP
-    local earned = blocks * blockReward(db.depth, "normal")
+    -- At the parked depth if parked, with Hard Going at the offline damage rate.
+    local wd = G.workDepth()
+    local earned = blocks * blockReward(wd, "normal") * G.hardGoing(wd, dps)
     addOre(earned)
     local journal = tr("travelJournal")
-    if journal > 0 then
+    if journal > 0 and not G.parked() then -- parked: no XP, so no Travel Journal
         -- At most one level's worth per login: drills chew through many blocks offline,
         -- and uncapped this turned 8 h into hundreds of talent points.
         local xp = min(blocks * blockXP(db.depth) * 0.50 * journal, xpToNext(levelFor(db.xp)))
@@ -3133,8 +3634,9 @@ function SV.surveyZone()
         db.gFight.rubble = db.gFight.rubble + blocks
     end
     local ore = blocks * blockReward(fightDepth(), "normal")
+    if not g then ore = ore * G.hardGoing(fightDepth()) end -- block ore: Hard Going applies
     addOre(ore)
-    addXP(T.cartoXP * blockXP(db.depth))
+    if not G.parked() then addXP(T.cartoXP * blockXP(db.depth)) end -- parked: no XP
     if f:IsShown() then scene:Banner("Survey Cache: " .. zone, 0.95, 0.85, 0.45) end
     if g and blocks < T.cartoOre then
         say(("Survey Cache in %s: |cffffd100%s|r ore (%s has picked the rest clean)."):format(zone, fmt(ore), g.label))
@@ -3174,6 +3676,22 @@ events:SetScript("OnEvent", function(_, event, arg1)
         end
         -- Gadgets this run has already earned (saves from before gadgets, mid-run).
         checkUnlocks(false)
+        -- The lift: a parked depth that isn't a valid stop any more (corrupt save, past the
+        -- frontier, or somehow mid-fight) goes back to the frontier.
+        if type(db.liftBlocks) ~= "number" then db.liftBlocks = 0 end
+        if db.frontierBlock ~= nil and type(db.frontierBlock) ~= "table" then db.frontierBlock = nil end
+        if db.liftAt ~= nil and (db.kind == "guardian" or not G.isStop(db.liftAt)) then
+            db.liftAt = nil
+            if db.kind == "guardian" then db.frontierBlock = nil else G.restoreFrontier() end
+        elseif db.liftAt == nil then
+            db.frontierBlock = nil
+        end
+        -- Guardian Seals: a run already past its seal keeps going as before until the next
+        -- Resurface (one chat line on login); everyone else is sealed at once.
+        if db.sealGrace == nil then
+            db.sealGrace = db.depth > G.sealDepth()
+            if db.sealGrace then db.sealNotice = true end
+        end
         -- New save, or a block from an older version: roll a fresh block at the same depth.
         if not db.maxHP or db.blockVersion ~= BLOCK_VERSION or (db.kind == "guardian" and not db.guardian) then
             newBlock()
@@ -3194,8 +3712,8 @@ events:SetScript("OnEvent", function(_, event, arg1)
         db.lastSeen = time()
         if db.rebalanceNotice then
             db.rebalanceNotice = nil
-            say(("the drill has been re-geared: it now does the heavy lifting, even while you travel. Guardians resist it (%d%% damage) and take x%.3g from your clicks - they still need your pick. Your levels are kept.")
-                :format(floor(T.gDrillFrac * 100 + 0.5), T.gClickMult))
+            say(("the drill has been re-geared: it now does the heavy lifting, even while you travel. Guardians take %d%% from the drill and %d%% from your clicks. Your levels are kept.")
+                :format(floor(T.gDrillFrac * 100 + 0.5), floor(T.gClickMult * 100 + 0.5)))
         end
         if db.guardianNotice then
             db.guardianNotice = nil
@@ -3205,6 +3723,10 @@ events:SetScript("OnEvent", function(_, event, arg1)
             say(("Gadgets are now permanent - you have %d Gyrochronatoms to spend on the Gadgets tab. Guardians pay more: first kills, and +1 for every Tribute.")
                 :format(tonumber(db.gadgetNotice) or db.gyros))
             db.gadgetNotice = nil
+        end
+        if db.sealNotice then
+            db.sealNotice = nil
+            say("The deep has shifted: from your next expedition, unbeaten Guardians seal the shaft.")
         end
         if db.classNotice then
             db.classNotice = nil
