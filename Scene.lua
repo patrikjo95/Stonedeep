@@ -64,6 +64,26 @@ function ns.CreateScene(parent)
     local cracks = { veinLayer("vein_cracks1", 4), veinLayer("vein_cracks2", 4), veinLayer("vein_cracks3", 4) }
     for _, c in ipairs(cracks) do c:Hide() end
     gem:Hide(); ooze:Hide()
+    -- Hardened strata: the deepest crack art turned upside down and tinted in the colour of the
+    -- Guardian whose seal is above, so hardened rock reads differently from layers 1-3. (A
+    -- placeholder for a dedicated strata_overlay texture.)
+    local hardened = veinLayer("vein_cracks3", 5)
+    hardened:SetTexCoord(1, 0, 1, 0)
+    hardened:SetAlpha(0.35)
+    hardened:Hide()
+
+    -- A sleeping Guardian (one new Guardian per expedition): its idle frame as a dark silhouette
+    -- behind the vein and the seal, peeking out around them. A scene texture, so it draws under
+    -- every child frame (vein, seal, pick).
+    -- Boss-beat state lives in one table (the scene's OnUpdate is near Lua's 60-upvalue limit).
+    -- vignetteT: boss intro darkness left (0.3 s); sleeper*: the sleeping Guardian.
+    local beat = { vignetteT = 0, sleeperT = 0, sleeperZ = 0 }
+    beat.sleeper = scene:CreateTexture(nil, "BACKGROUND", nil, 3)
+    beat.sleeper:SetSize(GUARD_SIZE * 1.15, GUARD_SIZE * 1.15)
+    beat.sleeper:SetTexCoord(0, 0.5, 0, 1)
+    beat.sleeper:SetVertexColor(0.15, 0.15, 0.2)
+    beat.sleeper:SetAlpha(0.6)
+    beat.sleeper:Hide()
 
     -- A Guardian stands where the vein would be. The vein is hidden while it is up.
     local guard = CreateFrame("Frame", nil, scene)
@@ -209,6 +229,12 @@ function ns.CreateScene(parent)
     dragon:SetSize(26, 26)
     dragon:SetMask(ROUND_MASK)
     dragon:Hide()
+
+    -- Boss intro darkness: under the banner (same frame, lower layer), over the vein and Guardian
+    beat.vignette = fx:CreateTexture(nil, "ARTWORK", nil, -8)
+    beat.vignette:SetAllPoints()
+    beat.vignette:SetColorTexture(0, 0, 0, 1)
+    beat.vignette:Hide()
 
     local banner = fx:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     -- Below the layer / level labels, and wrapping inside the clipped scene.
@@ -443,6 +469,8 @@ function ns.CreateScene(parent)
     local pipFlash = 0
     local slamCount, slamTotal
     local shakeAmp = 3       -- whole-scene shake strength in px
+    local heavy = false      -- boss intro: the next landing drops further and shakes longer
+    local knockT = 0         -- Stagger knock-back time left
     -- Gadgets and class effects
     local shownMines = 0
     local mineT = 0          -- clock for the blinking lights
@@ -551,10 +579,19 @@ function ns.CreateScene(parent)
 
     function S:SetLayerText(text) layerLabel:SetText(text) end
 
-    -- frac = progress through the current level (0..1).
-    function S:SetXP(frac, level)
-        xpBar:SetValue(max(0, min(1, frac)))
-        levelLabel:SetText(("|cffbb88ffLv %d|r"):format(level))
+    -- frac = progress through the current level (0..1); cap = this expedition's level cap
+    -- (miner-level.md). At the cap the bar is full and gold, distinct from the purple filling bar
+    -- (a gold texture variant / shimmer from the artist can replace the tint later).
+    function S:SetXP(frac, level, cap)
+        if cap and level >= cap then
+            xpBar:SetValue(1)
+            xpBar:SetStatusBarColor(1.0, 0.78, 0.2)
+            levelLabel:SetText(("|cffffcc33Lv %d max|r"):format(level))
+        else
+            xpBar:SetValue(max(0, min(1, frac)))
+            xpBar:SetStatusBarColor(0.75, 0.55, 1.0)
+            levelLabel:SetText(cap and ("|cffbb88ffLv %d / %d|r"):format(level, cap) or ("|cffbb88ffLv %d|r"):format(level))
+        end
     end
 
     -- count = clicks charged (nil hides the meter, i.e. Seismic Slam not learned).
@@ -735,6 +772,7 @@ function ns.CreateScene(parent)
     local fxT = 0
     local function updateGadgetFx(dt)
         fxT = fxT + dt
+        beat.update(dt) -- boss beats (defined with the boss methods below)
         -- mine lights
         if shownMines > 0 then
             mineT = mineT + dt
@@ -937,6 +975,63 @@ function ns.CreateScene(parent)
         sceneShake, shakeAmp = max(sceneShake, 0.25), 3
     end
 
+    ------------------------------------------------------------------
+    -- Boss beats (guardian-pacing.md)
+    ------------------------------------------------------------------
+    -- A boss is summoned: call right after SetLook. Heavier landing, a moment of darkness.
+    function S:BossIntro()
+        heavy = true
+        beat.vignetteT = 0.3
+        beat.vignette:SetAlpha(0.55)
+        beat.vignette:Show()
+    end
+    -- Stagger: knocked back, a full white flash, a shake, chips in its colour.
+    function S:Stagger(color)
+        if not scene:IsVisible() or not isGuardian() then return end
+        knockT = 0.3
+        flashT = max(flashT, 0.15)
+        sceneShake, shakeAmp = max(sceneShake, 0.3), 3
+        local r, g, b = rgb(color or { 1, 1, 1 })
+        for _ = 1, 14 do
+            spawnChip((random() - 0.5) * 60, VEIN_Y + (random() - 0.5) * 50, random() < 0.5 and -1 or 1, r, g, b)
+        end
+        spawnSpark(0, VEIN_Y, 90, 1, 1, 1, 0.3)
+    end
+    -- A sleeping Guardian behind its seal (sprite = media file name, nil = none).
+    function S:SetSleeper(sprite)
+        if sprite == beat.sprite then return end
+        beat.sprite = sprite
+        if not sprite then beat.sleeper:Hide(); return end
+        beat.sleeper:SetTexture(MEDIA .. sprite)
+        beat.sleeper:Show()
+    end
+    -- called by updateGadgetFx every frame
+    function beat.update(dt)
+        if beat.vignetteT > 0 then
+            beat.vignetteT = beat.vignetteT - dt
+            if beat.vignetteT <= 0 then beat.vignette:Hide() else beat.vignette:SetAlpha(0.55 * beat.vignetteT / 0.3) end
+        end
+        -- the sleeping Guardian: a slow breath, and a pale "z" spark now and then
+        if beat.sprite then
+            beat.sleeperT = beat.sleeperT + dt
+            beat.sleeper:ClearAllPoints()
+            beat.sleeper:SetPoint("CENTER", scene, "CENTER", 0, VEIN_Y + 16 + math.sin(beat.sleeperT * 1.2) * 2)
+            beat.sleeperZ = beat.sleeperZ + dt
+            if beat.sleeperZ >= 1.6 then
+                beat.sleeperZ = 0
+                spawnSpark(30 + random() * 12, VEIN_Y + 58, 9 + random() * 4, 0.7, 0.75, 1, 1.2, 14)
+            end
+        end
+    end
+    -- Hardened rock: color = the colour of the Guardian whose seal is above (nil = not hardened).
+    -- worn: rock an earlier expedition dug (Worn Shafts) - the overlay fades to a hint.
+    function S:SetHardened(color, worn)
+        if not color then hardened:Hide(); return end
+        hardened:SetVertexColor(rgb(color))
+        hardened:SetAlpha(worn and 0.12 or 0.35)
+        hardened:Show()
+    end
+
     -- parked: show the cage at rest and dim the wall.
     function S:SetLift(parked)
         parked = parked and true or false
@@ -969,11 +1064,20 @@ function ns.CreateScene(parent)
         local drop = 0
         if spawn < 1 then
             spawn = min(1, spawn + dt / 0.3)
-            drop = 6 * (1 - spawn)
+            drop = (heavy and 10 or 6) * (1 - spawn)
             guard:SetAlpha(spawn)
-            if spawn >= 1 then sceneShake, shakeAmp = max(sceneShake, 0.2), 3 end
+            if spawn >= 1 then
+                sceneShake, shakeAmp = max(sceneShake, heavy and 0.4 or 0.2), heavy and 4 or 3
+                heavy = false
+            end
         end
-        guard:SetPoint("CENTER", sx, VEIN_Y + bob + drop + sy)
+        -- Stagger: knocked back (away from the pick) 4 px, easing home over 0.3 s
+        local knock = 0
+        if knockT > 0 then
+            knockT = max(0, knockT - dt)
+            knock = 4 * knockT / 0.3
+        end
+        guard:SetPoint("CENTER", sx + knock, VEIN_Y + bob + drop + sy)
 
         -- hit flashes: every pick impact, and the drill at most every 0.3 s
         if drillLevel > 0 and slide >= 1 then
@@ -982,7 +1086,7 @@ function ns.CreateScene(parent)
         end
         if flashT > 0 then
             flashT = flashT - dt
-            gFlash:SetAlpha(0.7)
+            gFlash:SetAlpha(knockT > 0 and 1 or 0.7)
             gFlash:Show()
         else
             gFlash:Hide()
