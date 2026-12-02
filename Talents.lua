@@ -212,7 +212,7 @@ end
 -- Window
 --------------------------------------------------------------------
 local W = CreateFrame("Frame", "StonedeepTalentFrame", UIParent, "BasicFrameTemplateWithInset")
-W:SetSize(330, 552) -- same height as the main window
+W:SetSize(330, ns.mainFrame:GetHeight()) -- same height as the main window
 -- Opens to the LEFT of the main window: players tend to keep Stonedeep on the
 -- right side of the screen, next to the minimap. (Clamped, so it stays on screen.)
 W:SetPoint("TOPRIGHT", ns.mainFrame, "TOPLEFT", -4, 0)
